@@ -1,0 +1,112 @@
+use serde::{Deserialize, Serialize};
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct User {
+    pub id: i64,
+    pub email: String,
+    pub display_name: String,
+    pub avatar_url: String,
+    pub provider_slug: String,
+    pub roles: Vec<String>,
+    pub created_at: String,
+    pub last_login_at: String,
+}
+
+impl User {
+    pub fn is_superadmin(&self, superadmin_email: &str) -> bool {
+        is_allowed_superadmin(&self.email, &self.roles, superadmin_email)
+    }
+}
+
+pub fn is_allowed_superadmin(email: &str, roles: &[String], superadmin_email: &str) -> bool {
+    let email_match = !superadmin_email.trim().is_empty()
+        && email.trim().eq_ignore_ascii_case(superadmin_email.trim());
+    let role_match = roles.iter().any(|r| {
+        let lower = r.trim().to_lowercase();
+        lower == "super-admin" || lower == "superadmin"
+    });
+    email_match || role_match
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PushNotification {
+    pub id: i64,
+    pub title: String,
+    pub body: String,
+    pub priority: String, // "normal" | "urgent"
+    pub source: String,
+    pub created_at: String,
+    pub delivered_at: Option<String>,
+    pub read_at: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DevicePresence {
+    pub device_id: String,
+    pub device_name: String,
+    pub platform: String,
+    pub app_version: String,
+    pub ignoring_battery: bool,
+    pub last_seen_at: String,
+    pub online: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RealtimeEvent {
+    pub event_type: String,
+    pub payload: serde_json::Value,
+    pub timestamp: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SsoProvider {
+    pub id: i64,
+    pub slug: String,
+    pub name: String,
+    pub issuer_url: String,
+    pub authorize_url: String,
+    pub token_url: String,
+    pub userinfo_url: String,
+    pub client_id: String,
+    pub client_secret: String,
+    pub scopes: String,
+    pub is_active: bool,
+    pub created_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PublicSsoProvider {
+    pub slug: String,
+    pub name: String,
+    pub configured: bool,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct SsoProviderInput {
+    pub slug: String,
+    pub name: String,
+    #[serde(default)]
+    pub issuer_url: String,
+    #[serde(default)]
+    pub authorize_url: String,
+    #[serde(default)]
+    pub token_url: String,
+    #[serde(default)]
+    pub userinfo_url: String,
+    #[serde(default)]
+    pub client_id: String,
+    #[serde(default)]
+    pub client_secret: String,
+    #[serde(default = "default_scopes")]
+    pub scopes: String,
+    #[serde(default = "default_true")]
+    pub is_active: bool,
+}
+
+fn default_scopes() -> String {
+    "openid profile email roles".to_string()
+}
+
+fn default_true() -> bool {
+    true
+}

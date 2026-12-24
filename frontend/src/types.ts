@@ -1,0 +1,81 @@
+export interface User {
+  id: number;
+  email: string;
+  display_name: string;
+  avatar_url: string;
+  provider_slug: string;
+  roles: string[];
+  created_at: string;
+  last_login_at: string;
+}
+
+export interface ApkInfo {
+  available: boolean;
+  version: string;
+  filename: string;
+  size_bytes?: number;
+  sha256?: string;
+  download_url: string;
+}
+
+export interface PublicSsoProvider {
+  slug: string;
+  name: string;
+  configured: boolean;
+}
+
+export interface BootstrapResponse {
+  service: string;
+  app_name: string;
+  version: string;
+  public_base_url: string;
+  oussamma_base_url: string;
+  superadmin_only: boolean;
+  allow_dev_sandbox: boolean;
+  sso_providers: PublicSsoProvider[];
+  apk: ApkInfo;
+}
+
+export interface PushNotificationItem {
+  id: number;
+  title: string;
+  body: string;
+  priority: 'normal' | 'urgent';
+  source: string;
+  created_at: string;
+  delivered_at: string | null;
+  read_at: string | null;
+}
+
+export interface DevicePresence {
+  device_id: string;
+  device_name: string;
+  platform: string;
+  app_version: string;
+  ignoring_battery: boolean;
+  last_seen_at: string;
+  online: boolean;
+}
+
+export interface PushStatsResponse {
+  total: number;
+  unread: number;
+  delivered: number;
+  urgent: number;
+  devices: DevicePresence[];
+}
+
+export interface SsoProviderAdmin {
+  id: number;
+  slug: string;
+  name: string;
+  issuer_url: string;
+  authorize_url: string;
+  token_url: string;
+  userinfo_url: string;
+  client_id: string;
+  has_client_secret: boolean;
+  scopes: string;
+  is_active: boolean;
+  redirect_uri: string;
+}

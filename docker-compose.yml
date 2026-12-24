@@ -1,0 +1,25 @@
+services:
+  oussamma-admin:
+    build: .
+    container_name: oussamma-admin
+    restart: unless-stopped
+    ports:
+      - "${PORT:-8099}:8099"
+    environment:
+      - PORT=8099
+      - PUBLIC_BASE_URL=${PUBLIC_BASE_URL:-https://admin.oussamma.tn}
+      - OUSSAMMA_BASE_URL=${OUSSAMMA_BASE_URL:-https://oussamma.tn}
+      - JWT_SECRET=${JWT_SECRET:-change-me-admin-oussamma-jwt-secret-key-min-32-chars}
+      - DATABASE_PATH=/app/data/admin.db
+      - APK_DIR=/app/apk
+      - FRONTEND_DIST=/app/frontend_dist
+      - SUPERADMIN_EMAIL=${SUPERADMIN_EMAIL:-oussama@oussamma.tn}
+      - OUSSAMMA_SSO_CLIENT_ID=${OUSSAMMA_SSO_CLIENT_ID:-}
+      - OUSSAMMA_SSO_CLIENT_SECRET=${OUSSAMMA_SSO_CLIENT_SECRET:-}
+      - OUSSAMMA_SSO_REDIRECT_URI=${OUSSAMMA_SSO_REDIRECT_URI:-}
+      - ALLOW_DEV_SANDBOX=${ALLOW_DEV_SANDBOX:-false}
+    volumes:
+      - admin_data:/app/data
+
+volumes:
+  admin_data:

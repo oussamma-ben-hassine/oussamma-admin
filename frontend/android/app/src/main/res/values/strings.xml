@@ -1,0 +1,7 @@
+<?xml version='1.0' encoding='utf-8'?>
+<resources>
+    <string name="app_name">Oussamma Admin</string>
+    <string name="title_activity_main">Oussamma Admin</string>
+    <string name="package_name">tn.oussamma.admin</string>
+    <string name="custom_url_scheme">tn.oussamma.admin</string>
+</resources>

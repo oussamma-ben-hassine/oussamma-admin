@@ -1,0 +1,249 @@
+mod auth;
+mod db;
+mod models;
+mod push;
+
+use std::{
+    net::SocketAddr,
+    path::PathBuf,
+    sync::{Arc, Mutex},
+};
+
+use axum::{
+    body::Body,
+    extract::State,
+    http::{header, Method, StatusCode},
+    response::{IntoResponse, Response},
+    routing::{delete, get, post},
+    Json, Router,
+};
+use serde_json::json;
+use sha2::{Digest, Sha256};
+use tokio::sync::broadcast;
+use tower_http::{
+    compression::CompressionLayer,
+    cors::{Any, CorsLayer},
+    services::{ServeDir, ServeFile},
+    trace::TraceLayer,
+};
+
+use crate::{
+    auth::{api_error, list_public_sso_providers, ApiResult},
+    db::{init_db, AppState},
+};
+
+const APK_FILENAME: &str = "oussamma-admin.apk";
+
+async fn health_handler() -> Json<serde_json::Value> {
+    Json(json!({
+        "status": "ok",
+        "service": "admin.oussamma.tn",
+        "version": env!("CARGO_PKG_VERSION"),
+    }))
+}
+
+fn read_apk_metadata(apk_dir: &PathBuf) -> serde_json::Value {
+    let apk_path = apk_dir.join(APK_FILENAME);
+    if !apk_path.exists() {
+        return json!({
+            "available": false,
+            "version": env!("CARGO_PKG_VERSION"),
+            "filename": APK_FILENAME,
+            "download_url": "/api/download/apk",
+        });
+    }
+    let size = std::fs::metadata(&apk_path).map(|m| m.len()).unwrap_or(0);
+    let sha_hex = std::fs::read(&apk_path)
+        .map(|bytes| {
+            let sha = Sha256::digest(&bytes);
+            sha.iter()
+                .map(|b| format!("{b:02x}"))
+                .collect::<String>()
+        })
+        .unwrap_or_default();
+
+    json!({
+        "available": true,
+        "version": env!("CARGO_PKG_VERSION"),
+        "filename": APK_FILENAME,
+        "size_bytes": size,
+        "sha256": sha_hex,
+        "download_url": "/api/download/apk",
+    })
+}
+
+async fn bootstrap_handler(State(state): State<AppState>) -> Json<serde_json::Value> {
+    Json(json!({
+        "service": "admin.oussamma.tn",
+        "app_name": "Oussamma Admin — Tour de Contrôle",
+        "version": env!("CARGO_PKG_VERSION"),
+        "public_base_url": state.public_base_url,
+        "oussamma_base_url": state.oussamma_base_url,
+        "superadmin_only": true,
+        "allow_dev_sandbox": state.allow_dev_sandbox,
+        "sso_providers": list_public_sso_providers(&state),
+        "apk": read_apk_metadata(&state.apk_dir),
+    }))
+}
+
+async fn apk_info_handler(State(state): State<AppState>) -> ApiResult<serde_json::Value> {
+    let apk_path = state.apk_dir.join(APK_FILENAME);
+    if !apk_path.exists() {
+        return Ok(Json(read_apk_metadata(&state.apk_dir)));
+    }
+    let meta = std::fs::metadata(&apk_path)
+        .map_err(|e| api_error(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    let bytes = std::fs::read(&apk_path)
+        .map_err(|e| api_error(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    let sha = Sha256::digest(&bytes);
+    let sha_hex: String = sha.iter().map(|b| format!("{b:02x}")).collect();
+
+    Ok(Json(json!({
+        "available": true,
+        "version": env!("CARGO_PKG_VERSION"),
+        "filename": APK_FILENAME,
+        "size_bytes": meta.len(),
+        "sha256": sha_hex,
+        "download_url": "/api/download/apk",
+    })))
+}
+
+async fn download_apk_handler(State(state): State<AppState>) -> Response {
+    let apk_path = state.apk_dir.join(APK_FILENAME);
+    let Ok(bytes) = tokio::fs::read(&apk_path).await else {
+        return (
+            StatusCode::NOT_FOUND,
+            Json(json!({ "error": "APK Android pas encore disponible sur ce serveur." })),
+        )
+            .into_response();
+    };
+    Response::builder()
+        .status(StatusCode::OK)
+        .header(
+            header::CONTENT_TYPE,
+            "application/vnd.android.package-archive",
+        )
+        .header(
+            header::CONTENT_DISPOSITION,
+            format!("attachment; filename=\"{APK_FILENAME}\""),
+        )
+        .header(header::CACHE_CONTROL, "no-cache")
+        .body(Body::from(bytes))
+        .unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response())
+}
+
+#[tokio::main]
+async fn main() {
+    let _ = dotenvy::dotenv();
+    tracing_subscriber::fmt()
+        .with_env_filter(
+            tracing_subscriber::EnvFilter::try_from_default_env()
+                .unwrap_or_else(|_| "oussamma_admin=info,tower_http=info".into()),
+        )
+        .init();
+
+    let port: u16 = std::env::var("PORT")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(8099);
+    let public_base_url = std::env::var("PUBLIC_BASE_URL")
+        .unwrap_or_else(|_| format!("http://localhost:{port}"));
+    let oussamma_base_url =
+        std::env::var("OUSSAMMA_BASE_URL").unwrap_or_else(|_| "https://oussamma.tn".to_string());
+    let jwt_secret = std::env::var("JWT_SECRET")
+        .unwrap_or_else(|_| "change-me-admin-oussamma-jwt-secret-key-min-32-chars".to_string());
+    let superadmin_email =
+        std::env::var("SUPERADMIN_EMAIL").unwrap_or_else(|_| "oussama@oussamma.tn".to_string());
+    let db_path =
+        std::env::var("DATABASE_PATH").unwrap_or_else(|_| "./data/admin.db".to_string());
+    let apk_dir = PathBuf::from(std::env::var("APK_DIR").unwrap_or_else(|_| "./apk".to_string()));
+    let frontend_dist =
+        std::env::var("FRONTEND_DIST").unwrap_or_else(|_| "../frontend/dist".to_string());
+    let allow_dev_sandbox = std::env::var("ALLOW_DEV_SANDBOX")
+        .map(|v| v == "true" || v == "1")
+        .unwrap_or(false);
+
+    let conn = init_db(&db_path, &oussamma_base_url).expect("SQLite init failed");
+    let (events_tx, _) = broadcast::channel(256);
+    let http_client = reqwest::Client::builder()
+        .user_agent("oussamma-admin/1.0")
+        .build()
+        .expect("reqwest client");
+
+    let state = AppState {
+        db: Arc::new(Mutex::new(conn)),
+        jwt_secret,
+        public_base_url,
+        oussamma_base_url,
+        superadmin_email,
+        allow_dev_sandbox,
+        apk_dir,
+        http_client,
+        events_tx,
+    };
+
+    let api = Router::new()
+        .route("/health", get(health_handler))
+        .route("/bootstrap", get(bootstrap_handler))
+        // Auth (strictly Super-Admin)
+        .route("/auth/sso/{slug}/start", get(auth::sso_start_handler))
+        .route("/auth/sso/{slug}/callback", get(auth::sso_callback_handler))
+        .route("/auth/direct-login", post(auth::direct_login_handler))
+        .route("/auth/dev-sandbox", post(auth::dev_sandbox_handler))
+        .route("/auth/me", get(auth::get_me_handler))
+        // Push Control Tower
+        .route("/push/send", post(push::send_push_handler))
+        .route(
+            "/push/notifications",
+            get(push::list_notifications_handler).delete(push::clear_notifications_handler),
+        )
+        .route("/push/pending", get(push::pending_notifications_handler))
+        .route("/push/stream", get(push::sse_push_stream_handler))
+        .route("/push/heartbeat", post(push::heartbeat_handler))
+        .route("/push/stats", get(push::push_stats_handler))
+        .route("/push/read-all", post(push::mark_all_read_handler))
+        .route("/push/{id}/delivered", post(push::ack_delivered_handler))
+        .route("/push/{id}/read", post(push::mark_read_handler))
+        .route("/push/{id}", delete(push::delete_notification_handler))
+        // Admin API Key & SSO
+        .route("/admin/api-key", get(push::get_api_key_handler))
+        .route("/admin/api-key/rotate", post(push::rotate_api_key_handler))
+        .route(
+            "/admin/sso",
+            get(push::get_sso_admin_handler).post(push::upsert_sso_handler),
+        )
+        // APK Download
+        .route("/download/apk-info", get(apk_info_handler))
+        .route("/download/apk", get(download_apk_handler));
+
+    let cors = CorsLayer::new()
+        .allow_origin(Any)
+        .allow_methods([
+            Method::GET,
+            Method::POST,
+            Method::PUT,
+            Method::DELETE,
+            Method::OPTIONS,
+        ])
+        .allow_headers(Any);
+
+    let index_html = format!("{}/index.html", frontend_dist.trim_end_matches('/'));
+    let static_service =
+        ServeDir::new(&frontend_dist).not_found_service(ServeFile::new(index_html));
+
+    let app = Router::new()
+        .route("/callback", get(auth::sso_callback_oussamma_handler))
+        .nest("/api", api)
+        .fallback_service(static_service)
+        .layer(cors)
+        .layer(CompressionLayer::new())
+        .layer(TraceLayer::new_for_http())
+        .with_state(state);
+
+    let addr = SocketAddr::from(([0, 0, 0, 0], port));
+    tracing::info!("admin.oussamma.tn listening on http://{addr}");
+    let listener = tokio::net::TcpListener::bind(addr)
+        .await
+        .expect("bind failed");
+    axum::serve(listener, app).await.expect("server error");
+}
