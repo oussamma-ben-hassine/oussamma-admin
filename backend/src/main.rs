@@ -5,6 +5,7 @@ mod device_notifs;
 mod llm;
 mod models;
 mod push;
+mod recap;
 mod sync;
 
 use std::{
@@ -322,6 +323,14 @@ async fn main() {
         .route("/admin/sync-client", put(sync::update_sync_client_handler))
         .route("/admin/ecosystem-sync", post(sync::force_sync_handler))
         .route("/admin/ai/test", post(sync::test_ai_config_handler))
+        .route(
+            "/admin/ai/recap",
+            get(recap::get_recap_handler).post(recap::generate_recap_handler),
+        )
+        .route(
+            "/admin/ai/recap/config",
+            put(recap::update_recap_config_handler),
+        )
         // APK Download
         .route("/download/apk-info", get(apk_info_handler))
         .route("/download/apk", get(download_apk_handler));

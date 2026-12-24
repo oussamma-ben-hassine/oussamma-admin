@@ -73,11 +73,13 @@ import {
   NotificationEventType,
   PushNotificationItem,
   PushStatsResponse,
+  RecapConfig,
   SsoProviderAdmin,
+  StoredRecap,
   User,
 } from './types';
 
-type TabKey = 'home' | 'inbox' | 'device' | 'app';
+type TabKey = 'home' | 'inbox' | 'device' | 'recap' | 'app';
 type FilterKey = 'all' | 'unread' | 'login' | 'change' | 'report' | 'alert';
 
 const DEFAULT_APPS: EcosystemApp[] = [
@@ -233,6 +235,16 @@ export default function App() {
   const [syncSecretConfigured, setSyncSecretConfigured] = useState(false);
   const [syncBusy, setSyncBusy] = useState(false);
   const [aiTestReply, setAiTestReply] = useState('');
+
+  // AI Recap state & config
+  const [recapConfig, setRecapConfig] = useState<RecapConfig>({
+    period_hours: 24,
+    include_apps: true,
+    include_device: true,
+    send_push: false,
+  });
+  const [lastRecap, setLastRecap] = useState<StoredRecap | null>(null);
+  const [recapBusy, setRecapBusy] = useState(false);
 
   // Toast
   const [toast, setToast] = useState('');
@@ -836,6 +848,55 @@ export default function App() {
     }
   };
 
+  const refreshRecap = useCallback(async () => {
+    if (!user) return;
+    try {
+      const res = await apiFetch<{ config?: RecapConfig; last_recap?: StoredRecap | null }>(
+        '/api/admin/ai/recap',
+      );
+      if (res.config) setRecapConfig(res.config);
+      if (res.last_recap !== undefined) setLastRecap(res.last_recap);
+    } catch {
+      // ignore
+    }
+  }, [user]);
+
+  const handleSaveRecapConfig = async (next: RecapConfig) => {
+    setRecapConfig(next);
+    try {
+      await apiFetch('/api/admin/ai/recap/config', {
+        method: 'PUT',
+        body: JSON.stringify(next),
+      });
+      showToast('Configuration du récap IA enregistrée');
+    } catch (err: any) {
+      showToast(`Erreur config récap : ${err?.message}`);
+    }
+  };
+
+  const handleGenerateRecap = async () => {
+    setRecapBusy(true);
+    try {
+      const res = await apiFetch<{ recap: StoredRecap }>('/api/admin/ai/recap', {
+        method: 'POST',
+        body: JSON.stringify(recapConfig),
+      });
+      if (res.recap) {
+        setLastRecap(res.recap);
+        showToast(
+          res.recap.pushed_to_apk
+            ? 'Récap IA généré et envoyé en Push !'
+            : 'Récap IA généré avec succès !',
+        );
+      }
+      refreshAllData();
+    } catch (err: any) {
+      showToast(`Erreur récap IA : ${err?.message || 'LLM indisponible'}`);
+    } finally {
+      setRecapBusy(false);
+    }
+  };
+
   const copyText = (text: string, label: string) => {
     navigator.clipboard
       ?.writeText(text)
@@ -1057,7 +1118,9 @@ export default function App() {
         ? 'Notifications'
         : tab === 'device'
           ? 'Notifs téléphone'
-          : 'Android, Écosystème & API';
+          : tab === 'recap'
+            ? 'Récap IA'
+            : 'Android, Écosystème & API';
 
   return (
     <div className="v2-layout">
@@ -1146,6 +1209,20 @@ export default function App() {
                 {deviceTotal}
               </span>
             )}
+          </button>
+
+          <button
+            className={`menu-item ${tab === 'recap' ? 'active' : ''}`}
+            onClick={() => {
+              setTab('recap');
+              setMenuOpen(false);
+              refreshRecap();
+            }}
+          >
+            <span className="menu-item-left">
+              <Sparkles size={17} />
+              <span className="menu-item-title">Récap IA</span>
+            </span>
           </button>
 
           <button
@@ -1751,6 +1828,173 @@ export default function App() {
             </section>
           )}
 
+          {/* ======================== RÉCAP IA & TEST LLM ======================== */}
+          {tab === 'recap' && (
+            <>
+              <section className="card">
+                <div className="card-header">
+                  <div>
+                    <h2 className="card-title">
+                      <Sparkles size={19} style={{ color: 'var(--accent)' }} />
+                      Récapitulatif IA des notifications
+                    </h2>
+                    <p className="card-subtitle">
+                      Vérifiez que votre LLM est actif, configurez le périmètre du récap et générez
+                      une synthèse à la demande.
+                    </p>
+                  </div>
+                  <span className={`pill ${ecosystem?.ai_enabled ? 'success' : 'warning'}`}>
+                    <span className="dot" />
+                    {ecosystem?.ai_enabled
+                      ? `${ecosystem.ai_provider} / ${ecosystem.ai_model}`
+                      : 'IA non synchronisée'}
+                  </span>
+                </div>
+
+                <div className="btn-row" style={{ marginBottom: 14 }}>
+                  <button
+                    type="button"
+                    className="btn btn-primary"
+                    disabled={recapBusy}
+                    onClick={handleGenerateRecap}
+                  >
+                    <Sparkles size={16} />
+                    {recapBusy ? 'Génération du récap…' : 'Générer un récap IA maintenant'}
+                  </button>
+                  <button
+                    type="button"
+                    className="btn btn-secondary"
+                    disabled={syncBusy}
+                    onClick={handleTestAi}
+                  >
+                    <Radio size={15} />
+                    {syncBusy ? 'Test en cours…' : 'Tester l’IA'}
+                  </button>
+                  <button
+                    type="button"
+                    className="btn btn-secondary"
+                    onClick={() => setTab('app')}
+                  >
+                    <Settings size={15} /> Config Sync IA
+                  </button>
+                </div>
+
+                {aiTestReply && (
+                  <div className="code-block" style={{ marginBottom: 14 }}>
+                    {aiTestReply}
+                  </div>
+                )}
+
+                <div className="form-grid" style={{ borderTop: '1px solid var(--border)', paddingTop: 14 }}>
+                  <div className="form-row-2">
+                    <div className="field">
+                      <label htmlFor="recap-period">Période analysée</label>
+                      <select
+                        id="recap-period"
+                        className="select"
+                        value={recapConfig.period_hours}
+                        onChange={(e) =>
+                          handleSaveRecapConfig({
+                            ...recapConfig,
+                            period_hours: Number(e.target.value),
+                          })
+                        }
+                      >
+                        <option value={6}>Dernières 6 heures</option>
+                        <option value={12}>Dernières 12 heures</option>
+                        <option value={24}>Dernières 24 heures</option>
+                        <option value={48}>Dernières 48 heures</option>
+                        <option value={168}>Derniers 7 jours</option>
+                      </select>
+                    </div>
+
+                    <div className="field">
+                      <label>Sources incluses &amp; envoi</label>
+                      <div className="btn-row" style={{ gap: 8, paddingTop: 4 }}>
+                        <label style={{ display: 'inline-flex', alignItems: 'center', gap: 6, fontSize: 13 }}>
+                          <input
+                            type="checkbox"
+                            checked={recapConfig.include_apps}
+                            onChange={(e) =>
+                              handleSaveRecapConfig({
+                                ...recapConfig,
+                                include_apps: e.target.checked,
+                              })
+                            }
+                          />
+                          Apps
+                        </label>
+                        <label style={{ display: 'inline-flex', alignItems: 'center', gap: 6, fontSize: 13 }}>
+                          <input
+                            type="checkbox"
+                            checked={recapConfig.include_device}
+                            onChange={(e) =>
+                              handleSaveRecapConfig({
+                                ...recapConfig,
+                                include_device: e.target.checked,
+                              })
+                            }
+                          />
+                          Téléphone
+                        </label>
+                        <label style={{ display: 'inline-flex', alignItems: 'center', gap: 6, fontSize: 13 }}>
+                          <input
+                            type="checkbox"
+                            checked={recapConfig.send_push}
+                            onChange={(e) =>
+                              handleSaveRecapConfig({
+                                ...recapConfig,
+                                send_push: e.target.checked,
+                              })
+                            }
+                          />
+                          Envoyer en Push APK
+                        </label>
+                      </div>
+                    </div>
+                  </div>
+                </div>
+              </section>
+
+              <section className="card">
+                <div className="card-header">
+                  <div>
+                    <h2 className="card-title">
+                      <FileText size={18} style={{ color: 'var(--accent)' }} />
+                      Dernier récapitulatif généré
+                    </h2>
+                    {lastRecap && (
+                      <p className="card-subtitle">
+                        {formatDateTime(lastRecap.generated_at)} · {lastRecap.period_hours}h ·{' '}
+                        {lastRecap.app_notifs_count} apps · {lastRecap.device_notifs_count}{' '}
+                        téléphone · {lastRecap.urgent_count} urgente(s) · {lastRecap.provider}/
+                        {lastRecap.model}
+                      </p>
+                    )}
+                  </div>
+                  {lastRecap?.pushed_to_apk && (
+                    <span className="pill success">Envoyé en Push</span>
+                  )}
+                </div>
+
+                {lastRecap ? (
+                  <div className="code-block" style={{ fontFamily: 'inherit', fontSize: 14, lineHeight: 1.55 }}>
+                    {lastRecap.summary}
+                  </div>
+                ) : (
+                  <div className="empty-state">
+                    <Sparkles size={30} style={{ opacity: 0.45 }} />
+                    <div>Aucun récap généré pour le moment.</div>
+                    <div style={{ fontSize: 13 }}>
+                      Cliquez sur <strong>Générer un récap IA maintenant</strong> pour obtenir une
+                      synthèse de vos notifications.
+                    </div>
+                  </div>
+                )}
+              </section>
+            </>
+          )}
+
           {/* ======================== ANDROID, ECOSYSTEM SYNC & API ======================== */}
           {tab === 'app' && (
             <>
@@ -2037,18 +2281,16 @@ Body:
                   </span>
                 </div>
 
-                {ecosystem?.ai_enabled && (
-                  <div className="btn-row" style={{ marginBottom: 14 }}>
-                    <button
-                      type="button"
-                      className="btn btn-primary btn-sm"
-                      disabled={syncBusy}
-                      onClick={handleTestAi}
-                    >
-                      <Sparkles size={14} /> Tester l’IA synchronisée
-                    </button>
-                  </div>
-                )}
+                <div className="btn-row" style={{ marginBottom: 14 }}>
+                  <button
+                    type="button"
+                    className="btn btn-primary btn-sm"
+                    disabled={syncBusy}
+                    onClick={handleTestAi}
+                  >
+                    <Sparkles size={14} /> {syncBusy ? 'Test…' : 'Tester l’IA synchronisée'}
+                  </button>
+                </div>
 
                 {aiTestReply && (
                   <div className="code-block" style={{ marginBottom: 14 }}>

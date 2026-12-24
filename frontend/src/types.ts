@@ -130,6 +130,25 @@ export interface PushStatsResponse {
   devices: DevicePresence[];
 }
 
+export interface RecapConfig {
+  period_hours: number;
+  include_apps: boolean;
+  include_device: boolean;
+  send_push: boolean;
+}
+
+export interface StoredRecap {
+  generated_at: string;
+  period_hours: number;
+  provider: string;
+  model: string;
+  app_notifs_count: number;
+  device_notifs_count: number;
+  urgent_count: number;
+  pushed_to_apk: boolean;
+  summary: string;
+}
+
 export interface SsoProviderAdmin {
   id: number;
   slug: string;
