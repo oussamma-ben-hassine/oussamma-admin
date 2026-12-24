@@ -115,9 +115,35 @@ pub struct DeviceNotification {
     pub app_name: String,
     pub title: String,
     pub body: String,
+    #[serde(default)]
+    pub big_text: String,
+    #[serde(default)]
+    pub sub_text: String,
+    #[serde(default)]
+    pub ticker: String,
+    #[serde(default)]
+    pub category: String,
+    #[serde(default)]
+    pub channel_id: String,
     pub notif_key: String,
     pub posted_at: String,
     pub created_at: String,
+    // LLM importance analysis
+    #[serde(default = "default_ai_priority")]
+    pub ai_priority: String, // "low" | "normal" | "high" | "critical" | "pending"
+    #[serde(default)]
+    pub ai_category: String,
+    #[serde(default)]
+    pub ai_summary: String,
+    #[serde(default)]
+    pub ai_reason: String,
+    #[serde(default)]
+    pub ai_should_push: bool,
+    pub ai_analyzed_at: Option<String>,
+}
+
+fn default_ai_priority() -> String {
+    "normal".to_string()
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

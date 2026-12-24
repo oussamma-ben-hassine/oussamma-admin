@@ -144,9 +144,20 @@ pub fn init_db(db_path: &str, oussamma_base_url: &str) -> Result<Connection, Str
             app_name TEXT NOT NULL DEFAULT '',
             title TEXT NOT NULL DEFAULT '',
             body TEXT NOT NULL DEFAULT '',
+            big_text TEXT NOT NULL DEFAULT '',
+            sub_text TEXT NOT NULL DEFAULT '',
+            ticker TEXT NOT NULL DEFAULT '',
+            category TEXT NOT NULL DEFAULT '',
+            channel_id TEXT NOT NULL DEFAULT '',
             notif_key TEXT NOT NULL DEFAULT '',
             posted_at TEXT NOT NULL,
-            created_at TEXT NOT NULL
+            created_at TEXT NOT NULL,
+            ai_priority TEXT NOT NULL DEFAULT 'normal',
+            ai_category TEXT NOT NULL DEFAULT '',
+            ai_summary TEXT NOT NULL DEFAULT '',
+            ai_reason TEXT NOT NULL DEFAULT '',
+            ai_should_push INTEGER NOT NULL DEFAULT 0,
+            ai_analyzed_at TEXT
         );
 
         CREATE INDEX IF NOT EXISTS idx_device_notifs_id ON device_notifications(id DESC);
@@ -155,11 +166,22 @@ pub fn init_db(db_path: &str, oussamma_base_url: &str) -> Result<Connection, Str
     )
     .map_err(|e| format!("schema init failed: {e}"))?;
 
-    // Safe V2 migrations for existing production SQLite DBs
+    // Safe V2/V4 migrations for existing production SQLite DBs
     for stmt in [
         "ALTER TABLE push_notifications ADD COLUMN app_slug TEXT NOT NULL DEFAULT 'system'",
         "ALTER TABLE push_notifications ADD COLUMN event_type TEXT NOT NULL DEFAULT 'system'",
         "ALTER TABLE push_notifications ADD COLUMN url TEXT NOT NULL DEFAULT ''",
+        "ALTER TABLE device_notifications ADD COLUMN big_text TEXT NOT NULL DEFAULT ''",
+        "ALTER TABLE device_notifications ADD COLUMN sub_text TEXT NOT NULL DEFAULT ''",
+        "ALTER TABLE device_notifications ADD COLUMN ticker TEXT NOT NULL DEFAULT ''",
+        "ALTER TABLE device_notifications ADD COLUMN category TEXT NOT NULL DEFAULT ''",
+        "ALTER TABLE device_notifications ADD COLUMN channel_id TEXT NOT NULL DEFAULT ''",
+        "ALTER TABLE device_notifications ADD COLUMN ai_priority TEXT NOT NULL DEFAULT 'normal'",
+        "ALTER TABLE device_notifications ADD COLUMN ai_category TEXT NOT NULL DEFAULT ''",
+        "ALTER TABLE device_notifications ADD COLUMN ai_summary TEXT NOT NULL DEFAULT ''",
+        "ALTER TABLE device_notifications ADD COLUMN ai_reason TEXT NOT NULL DEFAULT ''",
+        "ALTER TABLE device_notifications ADD COLUMN ai_should_push INTEGER NOT NULL DEFAULT 0",
+        "ALTER TABLE device_notifications ADD COLUMN ai_analyzed_at TEXT",
     ] {
         let _ = conn.execute(stmt, []);
     }

@@ -1032,3 +1032,87 @@ select {
   gap: 4px;
   padding-inline: 8px;
 }
+
+/* =========================================================================
+   V4 AI Priority Colors (Device Notifications & Push Cards)
+   ========================================================================= */
+.notif-item.prio-critical {
+  border-left: 5px solid #ef4444;
+  background: color-mix(in srgb, rgba(239, 68, 68, 0.14) 55%, var(--bg-elevated));
+}
+
+.notif-item.prio-high {
+  border-left: 5px solid #f97316;
+  background: color-mix(in srgb, rgba(249, 115, 22, 0.12) 45%, var(--bg-elevated));
+}
+
+.notif-item.prio-normal {
+  border-left: 4px solid #38bdf8;
+}
+
+.notif-item.prio-low {
+  border-left: 4px solid rgba(148, 163, 184, 0.45);
+  opacity: 0.86;
+}
+
+.prio-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 2px 9px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 800;
+  text-transform: uppercase;
+  letter-spacing: 0.03em;
+}
+
+.prio-badge.critical {
+  background: rgba(239, 68, 68, 0.18);
+  color: #dc2626;
+}
+[data-theme='dark'] .prio-badge.critical,
+[data-theme='obsidian-brass'] .prio-badge.critical,
+[data-theme='terminal-emerald'] .prio-badge.critical,
+[data-theme='wavex-dark'] .prio-badge.critical {
+  color: #fca5a5;
+}
+
+.prio-badge.high {
+  background: rgba(249, 115, 22, 0.18);
+  color: #c2410c;
+}
+[data-theme='dark'] .prio-badge.high,
+[data-theme='obsidian-brass'] .prio-badge.high,
+[data-theme='terminal-emerald'] .prio-badge.high,
+[data-theme='wavex-dark'] .prio-badge.high {
+  color: #fdba74;
+}
+
+.prio-badge.normal {
+  background: rgba(56, 189, 248, 0.16);
+  color: #0284c7;
+}
+[data-theme='dark'] .prio-badge.normal,
+[data-theme='obsidian-brass'] .prio-badge.normal,
+[data-theme='terminal-emerald'] .prio-badge.normal,
+[data-theme='wavex-dark'] .prio-badge.normal {
+  color: #7dd3fc;
+}
+
+.prio-badge.low {
+  background: rgba(148, 163, 184, 0.18);
+  color: var(--text-muted);
+}
+
+.ai-box {
+  border-radius: 10px;
+  padding: 9px 11px;
+  background: var(--bg-input);
+  border: 1px solid var(--border);
+  font-size: 12.5px;
+  line-height: 1.4;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}

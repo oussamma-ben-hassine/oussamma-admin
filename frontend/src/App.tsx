@@ -209,6 +209,8 @@ export default function App() {
   const [deviceNotifs, setDeviceNotifs] = useState<DeviceNotificationItem[]>([]);
   const [devicePackages, setDevicePackages] = useState<DevicePackageSummary[]>([]);
   const [devicePkgFilter, setDevicePkgFilter] = useState<string>('all');
+  const [devicePrioFilter, setDevicePrioFilter] = useState<string>('all');
+  const [analyzingId, setAnalyzingId] = useState<number | null>(null);
   const [deviceTotal, setDeviceTotal] = useState(0);
   const [deviceHasMore, setDeviceHasMore] = useState(false);
   const [deviceNextBeforeId, setDeviceNextBeforeId] = useState<number | null>(null);
@@ -395,11 +397,12 @@ export default function App() {
   }, [user]);
 
   const refreshDeviceNotifs = useCallback(
-    async (pkg = devicePkgFilter) => {
+    async (pkg = devicePkgFilter, prio = devicePrioFilter) => {
       if (!user) return;
       try {
         const qs = new URLSearchParams({ limit: '30' });
         if (pkg && pkg !== 'all') qs.set('pkg', pkg);
+        if (prio && prio !== 'all') qs.set('priority', prio);
         const res = await apiFetch<{
           notifications: DeviceNotificationItem[];
           has_more?: boolean;
@@ -416,7 +419,7 @@ export default function App() {
         // ignore
       }
     },
-    [user, devicePkgFilter],
+    [user, devicePkgFilter, devicePrioFilter],
   );
 
   const loadMoreDeviceNotifs = useCallback(async () => {
@@ -425,6 +428,7 @@ export default function App() {
     try {
       const qs = new URLSearchParams({ limit: '30', before_id: String(deviceNextBeforeId) });
       if (devicePkgFilter !== 'all') qs.set('pkg', devicePkgFilter);
+      if (devicePrioFilter !== 'all') qs.set('priority', devicePrioFilter);
       const res = await apiFetch<{
         notifications: DeviceNotificationItem[];
         has_more?: boolean;
@@ -441,7 +445,30 @@ export default function App() {
     } finally {
       setDeviceLoadingMore(false);
     }
-  }, [user, deviceHasMore, deviceLoadingMore, deviceNextBeforeId, devicePkgFilter]);
+  }, [user, deviceHasMore, deviceLoadingMore, deviceNextBeforeId, devicePkgFilter, devicePrioFilter]);
+
+  const handleAnalyzeDeviceNotif = async (id: number) => {
+    setAnalyzingId(id);
+    try {
+      const res = await apiFetch<{ notification?: DeviceNotificationItem }>(
+        `/api/device-notifications/${id}/analyze`,
+        { method: 'POST' },
+      );
+      if (res.notification) {
+        const updated = res.notification;
+        setDeviceNotifs((prev) => prev.map((x) => (x.id === updated.id ? updated : x)));
+        showToast(
+          updated.ai_should_push
+            ? `IA : ${(updated.ai_priority || 'normal').toUpperCase()} — Push envoyé !`
+            : `IA : priorité ${updated.ai_priority || 'normal'}`,
+        );
+      }
+    } catch (err: any) {
+      showToast(`Erreur IA : ${err?.message || 'LLM non configuré'}`);
+    } finally {
+      setAnalyzingId(null);
+    }
+  };
 
   const refreshAdminConfig = useCallback(async () => {
     if (!user) return;
@@ -486,12 +513,10 @@ export default function App() {
     refreshAllData();
     loadInitialHomeFeed();
     refreshAdminConfig();
-    if (!native) {
-      refreshDeviceNotifs();
-    }
     if (native) {
       startNativePushService().then(() => refreshNativeStatus());
     }
+    refreshDeviceNotifs();
   }, [
     user,
     native,
@@ -527,15 +552,24 @@ export default function App() {
     });
 
     es.addEventListener('device_notif', (ev) => {
-      if (native) return;
       try {
         const item: DeviceNotificationItem = JSON.parse((ev as MessageEvent).data);
         setDeviceTotal((t) => t + 1);
         setDeviceNotifs((prev) => {
           if (prev.some((n) => n.id === item.id)) return prev;
           if (devicePkgFilter !== 'all' && item.package_name !== devicePkgFilter) return prev;
+          if (devicePrioFilter !== 'all' && (item.ai_priority || 'normal') !== devicePrioFilter) return prev;
           return [item, ...prev];
         });
+      } catch {
+        refreshDeviceNotifs();
+      }
+    });
+
+    es.addEventListener('device_notif_updated', (ev) => {
+      try {
+        const updated: DeviceNotificationItem = JSON.parse((ev as MessageEvent).data);
+        setDeviceNotifs((prev) => prev.map((n) => (n.id === updated.id ? updated : n)));
       } catch {
         refreshDeviceNotifs();
       }
@@ -1094,27 +1128,25 @@ export default function App() {
             )}
           </button>
 
-          {/* Web-only captured device notifications viewer */}
-          {!native && (
-            <button
-              className={`menu-item ${tab === 'device' ? 'active' : ''}`}
-              onClick={() => {
-                setTab('device');
-                setMenuOpen(false);
-                refreshDeviceNotifs();
-              }}
-            >
-              <span className="menu-item-left">
-                <Radar size={17} />
-                <span className="menu-item-title">Notifs téléphone</span>
+          {/* Captured device notifications viewer (Web + APK) */}
+          <button
+            className={`menu-item ${tab === 'device' ? 'active' : ''}`}
+            onClick={() => {
+              setTab('device');
+              setMenuOpen(false);
+              refreshDeviceNotifs();
+            }}
+          >
+            <span className="menu-item-left">
+              <Radar size={17} />
+              <span className="menu-item-title">Notifs téléphone</span>
+            </span>
+            {deviceTotal > 0 && (
+              <span className="pill accent" style={{ padding: '1px 7px', fontSize: 11 }}>
+                {deviceTotal}
               </span>
-              {deviceTotal > 0 && (
-                <span className="pill accent" style={{ padding: '1px 7px', fontSize: 11 }}>
-                  {deviceTotal}
-                </span>
-              )}
-            </button>
-          )}
+            )}
+          </button>
 
           <button
             className={`menu-item ${tab === 'app' ? 'active' : ''}`}
@@ -1536,18 +1568,18 @@ export default function App() {
             </>
           )}
 
-          {/* ======================== WEB: CAPTURED ANDROID DEVICE NOTIFICATIONS ======================== */}
-          {tab === 'device' && !native && (
+          {/* ======================== CAPTURED ANDROID DEVICE NOTIFICATIONS (WEB + APK) ======================== */}
+          {tab === 'device' && (
             <section className="card">
               <div className="card-header">
                 <div>
                   <h2 className="card-title">
                     <Radar size={19} style={{ color: 'var(--accent)' }} />
-                    Notifications capturées du téléphone ({deviceTotal})
+                    Notifs téléphone ({deviceTotal})
                   </h2>
                   <p className="card-subtitle">
-                    Notifications reçues sur votre appareil Android (nécessite d’activer la capture
-                    dans l’APK → Android &amp; API).
+                    Notifications capturées depuis Android via MacroDroid / Tasker, triées par
+                    priorité IA (rouge = critique, orange = haute, bleu = normale, gris = faible).
                   </p>
                 </div>
                 {deviceTotal > 0 && (
@@ -1562,17 +1594,41 @@ export default function App() {
               </div>
 
               <div className="filter-bar">
+                <div className="filter-chips">
+                  {(
+                    [
+                      { id: 'all', label: 'Toutes' },
+                      { id: 'critical', label: 'Critique' },
+                      { id: 'high', label: 'Haute' },
+                      { id: 'normal', label: 'Normale' },
+                      { id: 'low', label: 'Faible' },
+                    ] as const
+                  ).map((p) => (
+                    <button
+                      key={p.id}
+                      type="button"
+                      className={`btn btn-sm ${devicePrioFilter === p.id ? 'btn-primary' : 'btn-secondary'}`}
+                      onClick={() => {
+                        setDevicePrioFilter(p.id);
+                        refreshDeviceNotifs(devicePkgFilter, p.id);
+                      }}
+                    >
+                      {p.label}
+                    </button>
+                  ))}
+                </div>
+
                 <select
                   className="select"
-                  style={{ width: 'auto', minWidth: 220, padding: '7px 11px', fontSize: 13 }}
+                  style={{ width: 'auto', minWidth: 200, padding: '7px 11px', fontSize: 13 }}
                   value={devicePkgFilter}
                   onChange={(e) => {
                     const pkg = e.target.value;
                     setDevicePkgFilter(pkg);
-                    refreshDeviceNotifs(pkg);
+                    refreshDeviceNotifs(pkg, devicePrioFilter);
                   }}
                 >
-                  <option value="all">Toutes les apps Android ({deviceTotal})</option>
+                  <option value="all">Toutes les apps ({deviceTotal})</option>
                   {devicePackages.map((p) => (
                     <option key={p.package_name} value={p.package_name}>
                       {p.app_name || p.package_name} ({p.count})
@@ -1585,46 +1641,98 @@ export default function App() {
                 <div className="empty-state">
                   <Smartphone size={32} style={{ opacity: 0.45 }} />
                   <div style={{ fontWeight: 700, color: 'var(--text)' }}>
-                    Aucune notification capturée pour le moment
+                    Aucune notification capturée pour ce filtre
                   </div>
                   <div style={{ fontSize: 13 }}>
-                    Sur votre téléphone : ouvrez l’APK Oussamma Admin → <strong>Android &amp; API</strong> →
-                    autorisez l’accès aux notifications et activez la capture.
+                    Configurez MacroDroid / Tasker avec le modèle JSON disponible dans{' '}
+                    <strong>Android &amp; API</strong>.
                   </div>
                 </div>
               ) : (
                 <div className="notif-list">
-                  {deviceNotifs.map((d) => (
-                    <div key={d.id} className="notif-item">
-                      <div className="notif-top">
-                        <div style={{ display: 'flex', flexDirection: 'column', gap: 5 }}>
-                          <div className="btn-row" style={{ gap: 6 }}>
-                            <span className="pill accent" style={{ fontSize: 11 }}>
-                              {d.app_name || d.package_name}
-                            </span>
-                            <span className="pill muted" style={{ fontSize: 11 }}>
-                              {d.device_name}
-                            </span>
+                  {deviceNotifs.map((d) => {
+                    const prio = d.ai_priority || 'normal';
+                    const prioLabel =
+                      prio === 'critical'
+                        ? 'Critique'
+                        : prio === 'high'
+                          ? 'Haute'
+                          : prio === 'low'
+                            ? 'Faible'
+                            : 'Normale';
+                    return (
+                      <div key={d.id} className={`notif-item prio-${prio}`}>
+                        <div className="notif-top">
+                          <div style={{ display: 'flex', flexDirection: 'column', gap: 5 }}>
+                            <div className="btn-row" style={{ gap: 6 }}>
+                              <span className={`prio-badge ${prio}`}>{prioLabel}</span>
+                              <span className="pill accent" style={{ fontSize: 11 }}>
+                                {d.app_name || d.package_name}
+                              </span>
+                              {d.ai_category && (
+                                <span className="pill muted" style={{ fontSize: 11 }}>
+                                  {d.ai_category}
+                                </span>
+                              )}
+                              {d.ai_should_push && (
+                                <span className="pill danger" style={{ fontSize: 10.5 }}>
+                                  Push envoyé
+                                </span>
+                              )}
+                            </div>
+                            <h3 className="notif-title">{d.title || d.app_name}</h3>
                           </div>
-                          <h3 className="notif-title">{d.title || d.app_name}</h3>
+                          <div className="btn-row" style={{ gap: 6 }}>
+                            <button
+                              type="button"
+                              className="btn btn-secondary btn-sm"
+                              disabled={analyzingId === d.id}
+                              onClick={() => handleAnalyzeDeviceNotif(d.id)}
+                              title="Analyser l’importance avec le LLM"
+                            >
+                              <Sparkles size={13} />
+                              {analyzingId === d.id ? 'IA…' : 'IA'}
+                            </button>
+                            <button
+                              type="button"
+                              className="btn btn-danger btn-sm"
+                              onClick={() => handleDeleteDeviceNotif(d.id)}
+                              title="Supprimer"
+                            >
+                              <Trash2 size={13} />
+                            </button>
+                          </div>
                         </div>
-                        <button
-                          type="button"
-                          className="btn btn-danger btn-sm"
-                          onClick={() => handleDeleteDeviceNotif(d.id)}
-                          title="Supprimer"
-                        >
-                          <Trash2 size={13} />
-                        </button>
+                        {(d.big_text || d.body) && (
+                          <p className="notif-body">{d.big_text || d.body}</p>
+                        )}
+                        {d.sub_text && (
+                          <div style={{ fontSize: 12, color: 'var(--text-muted)' }}>
+                            {d.sub_text}
+                          </div>
+                        )}
+                        {(d.ai_summary || d.ai_reason) && (
+                          <div className="ai-box">
+                            {d.ai_summary && (
+                              <div>
+                                <strong>🤖 IA :</strong> {d.ai_summary}
+                              </div>
+                            )}
+                            {d.ai_reason && (
+                              <div style={{ color: 'var(--text-secondary)' }}>
+                                <strong>Raison :</strong> {d.ai_reason}
+                              </div>
+                            )}
+                          </div>
+                        )}
+                        <div className="notif-meta">
+                          <span>
+                            {d.package_name} · {d.device_name} · {formatDateTime(d.posted_at)}
+                          </span>
+                        </div>
                       </div>
-                      {d.body && <p className="notif-body">{d.body}</p>}
-                      <div className="notif-meta">
-                        <span>
-                          {d.package_name} · {formatDateTime(d.posted_at)}
-                        </span>
-                      </div>
-                    </div>
-                  ))}
+                    );
+                  })}
 
                   {deviceHasMore && (
                     <div style={{ textAlign: 'center', paddingTop: 8 }}>
@@ -1657,12 +1765,12 @@ export default function App() {
                           Capture des notifications (via MacroDroid / Tasker)
                         </h2>
                         <p className="card-subtitle">
-                          La permission native a été retirée de l’APK pour éviter le blocage
-                          Google Play Protect. Utilisez MacroDroid/Tasker (Play Store) pour relayer
-                          vos notifications vers <strong>admin.oussamma.tn</strong>.
+                          Envoyez les détails complets depuis MacroDroid : le LLM configuré analyse
+                          chaque notification, lui attribue une couleur de priorité et envoie un
+                          push si une alerte est justifiée.
                         </p>
                       </div>
-                      <span className="pill success">Sans blocage Play Protect</span>
+                      <span className="pill success">IA Auto-Triage</span>
                     </div>
 
                     <div className="code-block">
@@ -1675,7 +1783,12 @@ Body:
   "package_name": "{not_app_package}",
   "app_name": "{not_app_name}",
   "title": "{not_title}",
-  "body": "{not_text}"
+  "body": "{notification}",
+  "big_text": "{not_big_text}",
+  "sub_text": "{not_sub_text}",
+  "ticker": "{not_ticker}",
+  "category": "{not_category}",
+  "channel_id": "{not_channel_id}"
 }`}
                     </div>
                   </section>

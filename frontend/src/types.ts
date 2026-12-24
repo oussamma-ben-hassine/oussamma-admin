@@ -90,9 +90,20 @@ export interface DeviceNotificationItem {
   app_name: string;
   title: string;
   body: string;
+  big_text?: string;
+  sub_text?: string;
+  ticker?: string;
+  category?: string;
+  channel_id?: string;
   notif_key: string;
   posted_at: string;
   created_at: string;
+  ai_priority?: 'low' | 'normal' | 'high' | 'critical' | string;
+  ai_category?: string;
+  ai_summary?: string;
+  ai_reason?: string;
+  ai_should_push?: boolean;
+  ai_analyzed_at?: string | null;
 }
 
 export interface DevicePackageSummary {

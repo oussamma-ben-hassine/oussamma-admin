@@ -308,6 +308,10 @@ async fn main() {
             "/device-notifications/{id}",
             delete(device_notifs::delete_device_notif_handler),
         )
+        .route(
+            "/device-notifications/{id}/analyze",
+            post(device_notifs::analyze_device_notif_handler),
+        )
         // Admin API Key & Ecosystem Sync (SSO + Theme + AI)
         .route("/admin/api-key", get(push::get_api_key_handler))
         .route("/admin/api-key/rotate", post(push::rotate_api_key_handler))
