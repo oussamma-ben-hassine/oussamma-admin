@@ -946,8 +946,12 @@ export default function App() {
         {toast && <div className="toast">{toast}</div>}
         <div className="login-stack">
           <div className="login-hero">
-            <div className="login-hero-icon">
-              <Shield size={32} strokeWidth={2.2} />
+            <div className="login-hero-icon" style={{ padding: 0, overflow: 'hidden' }}>
+              <img
+                src="/icon.png"
+                alt="Oussamma Admin"
+                style={{ width: '100%', height: '100%', objectFit: 'cover', display: 'block' }}
+              />
             </div>
             <span className="pill accent">
               <Radio size={13} /> SUPER-ADMIN UNIQUEMENT
@@ -1132,8 +1136,12 @@ export default function App() {
       <aside className={`sidebar ${menuOpen ? 'open' : ''}`}>
         <div className="sidebar-header">
           <div className="brand">
-            <div className="brand-icon">
-              <Shield size={19} strokeWidth={2.3} />
+            <div className="brand-icon" style={{ padding: 0, overflow: 'hidden' }}>
+              <img
+                src="/icon.png"
+                alt="Oussamma Admin"
+                style={{ width: '100%', height: '100%', objectFit: 'cover', display: 'block' }}
+              />
             </div>
             <div>
               <div className="brand-title">Oussamma Admin</div>
