@@ -1,6 +1,7 @@
 mod auth;
 mod crypto;
 mod db;
+mod device_notifs;
 mod llm;
 mod models;
 mod push;
@@ -296,6 +297,17 @@ async fn main() {
         .route("/push/{id}/delivered", post(push::ack_delivered_handler))
         .route("/push/{id}/read", post(push::mark_read_handler))
         .route("/push/{id}", delete(push::delete_notification_handler))
+        // Captured Android device notifications (viewed on Web app)
+        .route(
+            "/device-notifications",
+            get(device_notifs::list_device_notifs_handler)
+                .post(device_notifs::ingest_device_notif_handler)
+                .delete(device_notifs::clear_device_notifs_handler),
+        )
+        .route(
+            "/device-notifications/{id}",
+            delete(device_notifs::delete_device_notif_handler),
+        )
         // Admin API Key & Ecosystem Sync (SSO + Theme + AI)
         .route("/admin/api-key", get(push::get_api_key_handler))
         .route("/admin/api-key/rotate", post(push::rotate_api_key_handler))

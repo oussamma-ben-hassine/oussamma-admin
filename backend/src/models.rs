@@ -107,6 +107,20 @@ pub struct EcosystemApp {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DeviceNotification {
+    pub id: i64,
+    pub device_id: String,
+    pub device_name: String,
+    pub package_name: String,
+    pub app_name: String,
+    pub title: String,
+    pub body: String,
+    pub notif_key: String,
+    pub posted_at: String,
+    pub created_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct DevicePresence {
     pub device_id: String,
     pub device_name: String,

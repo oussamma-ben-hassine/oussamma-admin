@@ -135,6 +135,22 @@ pub fn init_db(db_path: &str, oussamma_base_url: &str) -> Result<Connection, Str
             ignoring_battery INTEGER NOT NULL DEFAULT 0,
             last_seen_at TEXT NOT NULL
         );
+
+        CREATE TABLE IF NOT EXISTS device_notifications (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            device_id TEXT NOT NULL DEFAULT 'android',
+            device_name TEXT NOT NULL DEFAULT 'Android',
+            package_name TEXT NOT NULL,
+            app_name TEXT NOT NULL DEFAULT '',
+            title TEXT NOT NULL DEFAULT '',
+            body TEXT NOT NULL DEFAULT '',
+            notif_key TEXT NOT NULL DEFAULT '',
+            posted_at TEXT NOT NULL,
+            created_at TEXT NOT NULL
+        );
+
+        CREATE INDEX IF NOT EXISTS idx_device_notifs_id ON device_notifications(id DESC);
+        CREATE UNIQUE INDEX IF NOT EXISTS idx_device_notifs_dedup ON device_notifications(device_id, notif_key) WHERE notif_key != '';
         ",
     )
     .map_err(|e| format!("schema init failed: {e}"))?;

@@ -11,6 +11,11 @@ export interface NativeServiceStatus {
   deviceName: string;
 }
 
+export interface NativeCaptureStatus {
+  granted: boolean;
+  enabled: boolean;
+}
+
 interface AdminPushPluginInterface {
   startService(options: { token: string; apiBase: string }): Promise<{ started: boolean }>;
   stopService(): Promise<void>;
@@ -18,9 +23,39 @@ interface AdminPushPluginInterface {
   requestNotificationPermission(): Promise<{ granted: boolean }>;
   requestIgnoreBatteryOptimizations(): Promise<void>;
   sendLocalTest(options: { title: string; body: string }): Promise<{ sent: boolean }>;
+  getCaptureStatus(): Promise<NativeCaptureStatus>;
+  setCaptureEnabled(options: { enabled: boolean }): Promise<NativeCaptureStatus>;
+  openNotificationListenerSettings(): Promise<void>;
 }
 
 const AdminPush = registerPlugin<AdminPushPluginInterface>('AdminPush');
+
+export async function getCaptureStatus(): Promise<NativeCaptureStatus> {
+  if (!isNativeApp()) return { granted: false, enabled: false };
+  try {
+    return await AdminPush.getCaptureStatus();
+  } catch {
+    return { granted: false, enabled: false };
+  }
+}
+
+export async function setCaptureEnabled(enabled: boolean): Promise<NativeCaptureStatus> {
+  if (!isNativeApp()) return { granted: false, enabled: false };
+  try {
+    return await AdminPush.setCaptureEnabled({ enabled });
+  } catch {
+    return { granted: false, enabled: false };
+  }
+}
+
+export async function openNotificationListenerSettings(): Promise<void> {
+  if (!isNativeApp()) return;
+  try {
+    await AdminPush.openNotificationListenerSettings();
+  } catch {
+    // ignore
+  }
+}
 
 export async function startNativePushService(): Promise<boolean> {
   if (!isNativeApp()) return false;

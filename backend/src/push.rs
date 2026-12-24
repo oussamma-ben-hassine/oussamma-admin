@@ -191,6 +191,8 @@ pub struct ListQuery {
     pub app: Option<String>,
     #[serde(default)]
     pub limit: Option<i64>,
+    #[serde(default)]
+    pub before_id: Option<i64>,
 }
 
 pub async fn list_notifications_handler(
@@ -199,7 +201,10 @@ pub async fn list_notifications_handler(
     Query(q): Query<ListQuery>,
 ) -> ApiResult<serde_json::Value> {
     let limit = q.limit.unwrap_or(150).clamp(1, 500);
+    let fetch_limit = limit + 1;
     let mut clauses: Vec<String> = Vec::new();
+    let mut bind_vals: Vec<rusqlite::types::Value> = Vec::new();
+
     match q.filter.as_deref() {
         Some("unread") => clauses.push("read_at IS NULL".to_string()),
         Some("urgent") => clauses.push("priority = 'urgent'".to_string()),
@@ -210,15 +215,19 @@ pub async fn list_notifications_handler(
         _ => {}
     }
 
-    let app_filter = q
+    if let Some(app) = q
         .app
         .as_deref()
         .map(str::trim)
         .filter(|s| !s.is_empty() && *s != "all")
-        .map(|s| s.to_lowercase());
+    {
+        bind_vals.push(rusqlite::types::Value::Text(app.to_lowercase()));
+        clauses.push(format!("app_slug = ?{}", bind_vals.len()));
+    }
 
-    if app_filter.is_some() {
-        clauses.push("app_slug = ?2".to_string());
+    if let Some(before_id) = q.before_id.filter(|id| *id > 0) {
+        bind_vals.push(rusqlite::types::Value::Integer(before_id));
+        clauses.push(format!("id < ?{}", bind_vals.len()));
     }
 
     let where_sql = if clauses.is_empty() {
@@ -227,6 +236,9 @@ pub async fn list_notifications_handler(
         format!("WHERE {}", clauses.join(" AND "))
     };
 
+    bind_vals.push(rusqlite::types::Value::Integer(fetch_limit));
+    let limit_param = bind_vals.len();
+
     let conn = state
         .db
         .lock()
@@ -234,22 +246,26 @@ pub async fn list_notifications_handler(
     let sql = format!(
         "SELECT id, title, body, priority, source, app_slug, event_type, url, created_at, delivered_at, read_at
          FROM push_notifications {where_sql}
-         ORDER BY id DESC LIMIT ?1"
+         ORDER BY id DESC LIMIT ?{limit_param}"
     );
     let mut stmt = conn.prepare(&sql).map_err(db_err)?;
-    let list: Vec<PushNotification> = if let Some(ref app) = app_filter {
-        stmt.query_map(params![limit, app], map_notification_row)
-            .map_err(db_err)?
-            .flatten()
-            .collect()
-    } else {
-        stmt.query_map(params![limit], map_notification_row)
-            .map_err(db_err)?
-            .flatten()
-            .collect()
-    };
+    let mut list: Vec<PushNotification> = stmt
+        .query_map(rusqlite::params_from_iter(bind_vals), map_notification_row)
+        .map_err(db_err)?
+        .flatten()
+        .collect();
 
-    Ok(Json(json!({ "notifications": list })))
+    let has_more = (list.len() as i64) > limit;
+    if has_more {
+        list.truncate(limit as usize);
+    }
+    let next_before_id = if has_more { list.last().map(|n| n.id) } else { None };
+
+    Ok(Json(json!({
+        "notifications": list,
+        "has_more": has_more,
+        "next_before_id": next_before_id,
+    })))
 }
 
 #[derive(Debug, Deserialize)]

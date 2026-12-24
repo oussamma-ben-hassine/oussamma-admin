@@ -142,4 +142,34 @@ public class AdminPushPlugin extends Plugin {
         ret.put("sent", true);
         call.resolve(ret);
     }
+
+    @PluginMethod
+    public void getCaptureStatus(PluginCall call) {
+        Context ctx = getContext();
+        JSObject ret = new JSObject();
+        ret.put("granted", DeviceNotifListenerService.isNotificationAccessGranted(ctx));
+        ret.put("enabled", DeviceNotifListenerService.isCaptureEnabled(ctx));
+        call.resolve(ret);
+    }
+
+    @PluginMethod
+    public void setCaptureEnabled(PluginCall call) {
+        boolean enabled = call.getBoolean("enabled", false);
+        Context ctx = getContext();
+        SharedPreferences prefs = ctx.getSharedPreferences(AdminPushService.PREFS_NAME, Context.MODE_PRIVATE);
+        prefs.edit().putBoolean(DeviceNotifListenerService.KEY_CAPTURE_ENABLED, enabled).apply();
+        JSObject ret = new JSObject();
+        ret.put("granted", DeviceNotifListenerService.isNotificationAccessGranted(ctx));
+        ret.put("enabled", enabled);
+        call.resolve(ret);
+    }
+
+    @PluginMethod
+    public void openNotificationListenerSettings(PluginCall call) {
+        Context ctx = getContext();
+        Intent intent = new Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS);
+        intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+        ctx.startActivity(intent);
+        call.resolve();
+    }
 }

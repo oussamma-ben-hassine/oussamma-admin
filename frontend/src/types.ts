@@ -82,6 +82,25 @@ export interface PushNotificationItem {
   read_at: string | null;
 }
 
+export interface DeviceNotificationItem {
+  id: number;
+  device_id: string;
+  device_name: string;
+  package_name: string;
+  app_name: string;
+  title: string;
+  body: string;
+  notif_key: string;
+  posted_at: string;
+  created_at: string;
+}
+
+export interface DevicePackageSummary {
+  package_name: string;
+  app_name: string;
+  count: number;
+}
+
 export interface DevicePresence {
   device_id: string;
   device_name: string;

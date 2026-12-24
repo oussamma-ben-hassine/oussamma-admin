@@ -15,6 +15,7 @@ import {
   FileText,
   Globe,
   HardDrive,
+  Home,
   KeyRound,
   LayoutGrid,
   LogIn,
@@ -23,6 +24,7 @@ import {
   Menu,
   Moon,
   Pill,
+  Radar,
   Radio,
   RefreshCw,
   Server,
@@ -46,12 +48,16 @@ import {
   setToken,
 } from './api';
 import {
+  getCaptureStatus,
   getNativePushStatus,
+  NativeCaptureStatus,
   NativeServiceStatus,
+  openNotificationListenerSettings,
   playPingSound,
   registerDeepLinkAuthListener,
   requestNotificationPermission,
   requestUnrestrictedBattery,
+  setCaptureEnabled,
   startNativePushService,
   startSsoLogin,
   stopNativePushService,
@@ -60,6 +66,8 @@ import {
 import {
   BootstrapResponse,
   DesignConfig,
+  DeviceNotificationItem,
+  DevicePackageSummary,
   EcosystemApp,
   EcosystemSyncInfo,
   NotificationEventType,
@@ -69,7 +77,7 @@ import {
   User,
 } from './types';
 
-type TabKey = 'inbox' | 'app';
+type TabKey = 'home' | 'inbox' | 'device' | 'app';
 type FilterKey = 'all' | 'unread' | 'login' | 'change' | 'report' | 'alert';
 
 const DEFAULT_APPS: EcosystemApp[] = [
@@ -170,7 +178,8 @@ export default function App() {
   const [bootstrap, setBootstrap] = useState<BootstrapResponse | null>(null);
   const [user, setUser] = useState<User | null>(null);
   const [authReady, setAuthReady] = useState(false);
-  const [tab, setTab] = useState<TabKey>('inbox');
+  // Divergence Web vs APK : APK démarre sur "Accueil" (10 dernières + scroll infini), Web sur "Notifications"
+  const [tab, setTab] = useState<TabKey>(native ? 'home' : 'inbox');
   const [menuOpen, setMenuOpen] = useState(false);
   const [theme, setTheme] = useState<'dark' | 'light' | null>(null);
 
@@ -182,15 +191,32 @@ export default function App() {
   const [serverUrlInput, setServerUrlInput] = useState(getApiBase() || DEFAULT_PROD_URL);
   const [showServerCfg, setShowServerCfg] = useState(false);
 
-  // Notifications & Filters
+  // Mobile Accueil infinite-scroll feed (10 latest + load more progressively)
+  const [homeNotifs, setHomeNotifs] = useState<PushNotificationItem[]>([]);
+  const [homeHasMore, setHomeHasMore] = useState(false);
+  const [homeNextBeforeId, setHomeNextBeforeId] = useState<number | null>(null);
+  const [homeLoadingMore, setHomeLoadingMore] = useState(false);
+  const homeSentinelRef = useRef<HTMLDivElement | null>(null);
+
+  // Full Notifications view & Filters
   const [notifications, setNotifications] = useState<PushNotificationItem[]>([]);
   const [filter, setFilter] = useState<FilterKey>('all');
   const [appFilter, setAppFilter] = useState<string>('all');
   const [stats, setStats] = useState<PushStatsResponse | null>(null);
   const [sseConnected, setSseConnected] = useState(false);
 
-  // Native Android status
+  // Captured Android device notifications (consulted on Web)
+  const [deviceNotifs, setDeviceNotifs] = useState<DeviceNotificationItem[]>([]);
+  const [devicePackages, setDevicePackages] = useState<DevicePackageSummary[]>([]);
+  const [devicePkgFilter, setDevicePkgFilter] = useState<string>('all');
+  const [deviceTotal, setDeviceTotal] = useState(0);
+  const [deviceHasMore, setDeviceHasMore] = useState(false);
+  const [deviceNextBeforeId, setDeviceNextBeforeId] = useState<number | null>(null);
+  const [deviceLoadingMore, setDeviceLoadingMore] = useState(false);
+
+  // Native Android status + Capture permission
   const [nativeStatus, setNativeStatus] = useState<NativeServiceStatus | null>(null);
+  const [captureStatus, setCaptureStatus] = useState<NativeCaptureStatus>({ granted: false, enabled: false });
 
   // API Key, SSO & Ecosystem Sync (Theme + AI)
   const [apiKeyInfo, setApiKeyInfo] = useState<{ api_key: string; endpoint: string } | null>(null);
@@ -223,7 +249,7 @@ export default function App() {
           await Browser.open({ url });
           return;
         } catch {
-          // fallback below
+          // fallback
         }
       }
       window.open(url, '_blank', 'noopener,noreferrer');
@@ -248,7 +274,7 @@ export default function App() {
         applyEcosystemTheme(b.design);
       }
     } catch {
-      // ignore if offline
+      // ignore offline
     }
   }, [theme]);
 
@@ -269,7 +295,6 @@ export default function App() {
     }
   }, [loadBootstrap]);
 
-  // Capture #sso_token on web or deep link on Android APK
   useEffect(() => {
     const hash = window.location.hash || '';
     const m = hash.match(/sso_token=([^&]+)/);
@@ -298,6 +323,63 @@ export default function App() {
     loadSession();
   }, [loadSession]);
 
+  // Initial load for Mobile Accueil (10 latest notifications)
+  const loadInitialHomeFeed = useCallback(async () => {
+    if (!user) return;
+    try {
+      const res = await apiFetch<{
+        notifications: PushNotificationItem[];
+        has_more?: boolean;
+        next_before_id?: number | null;
+      }>('/api/push/notifications?limit=10');
+      setHomeNotifs(res.notifications || []);
+      setHomeHasMore(!!res.has_more);
+      setHomeNextBeforeId(res.next_before_id ?? null);
+    } catch {
+      // ignore
+    }
+  }, [user]);
+
+  const loadMoreHomeFeed = useCallback(async () => {
+    if (!user || !homeHasMore || homeLoadingMore || !homeNextBeforeId) return;
+    setHomeLoadingMore(true);
+    try {
+      const res = await apiFetch<{
+        notifications: PushNotificationItem[];
+        has_more?: boolean;
+        next_before_id?: number | null;
+      }>(`/api/push/notifications?limit=10&before_id=${homeNextBeforeId}`);
+      setHomeNotifs((prev) => {
+        const existing = new Set(prev.map((x) => x.id));
+        const extra = (res.notifications || []).filter((x) => !existing.has(x.id));
+        return [...prev, ...extra];
+      });
+      setHomeHasMore(!!res.has_more);
+      setHomeNextBeforeId(res.next_before_id ?? null);
+    } catch {
+      // ignore
+    } finally {
+      setHomeLoadingMore(false);
+    }
+  }, [user, homeHasMore, homeLoadingMore, homeNextBeforeId]);
+
+  // IntersectionObserver for automatic continuous loading on Accueil
+  useEffect(() => {
+    if (tab !== 'home' || !homeHasMore) return;
+    const node = homeSentinelRef.current;
+    if (!node) return;
+    const observer = new IntersectionObserver(
+      (entries) => {
+        if (entries[0]?.isIntersecting) {
+          loadMoreHomeFeed();
+        }
+      },
+      { rootMargin: '180px' },
+    );
+    observer.observe(node);
+    return () => observer.disconnect();
+  }, [tab, homeHasMore, loadMoreHomeFeed]);
+
   const refreshAllData = useCallback(async () => {
     if (!user) return;
     try {
@@ -308,9 +390,58 @@ export default function App() {
       setNotifications(listRes.notifications || []);
       setStats(statsRes);
     } catch {
-      // ignore transient network errors
+      // ignore
     }
   }, [user]);
+
+  const refreshDeviceNotifs = useCallback(
+    async (pkg = devicePkgFilter) => {
+      if (!user) return;
+      try {
+        const qs = new URLSearchParams({ limit: '30' });
+        if (pkg && pkg !== 'all') qs.set('pkg', pkg);
+        const res = await apiFetch<{
+          notifications: DeviceNotificationItem[];
+          has_more?: boolean;
+          next_before_id?: number | null;
+          total?: number;
+          packages?: DevicePackageSummary[];
+        }>(`/api/device-notifications?${qs.toString()}`);
+        setDeviceNotifs(res.notifications || []);
+        setDeviceHasMore(!!res.has_more);
+        setDeviceNextBeforeId(res.next_before_id ?? null);
+        setDeviceTotal(res.total ?? 0);
+        setDevicePackages(res.packages || []);
+      } catch {
+        // ignore
+      }
+    },
+    [user, devicePkgFilter],
+  );
+
+  const loadMoreDeviceNotifs = useCallback(async () => {
+    if (!user || !deviceHasMore || deviceLoadingMore || !deviceNextBeforeId) return;
+    setDeviceLoadingMore(true);
+    try {
+      const qs = new URLSearchParams({ limit: '30', before_id: String(deviceNextBeforeId) });
+      if (devicePkgFilter !== 'all') qs.set('pkg', devicePkgFilter);
+      const res = await apiFetch<{
+        notifications: DeviceNotificationItem[];
+        has_more?: boolean;
+        next_before_id?: number | null;
+      }>(`/api/device-notifications?${qs.toString()}`);
+      setDeviceNotifs((prev) => {
+        const seen = new Set(prev.map((x) => x.id));
+        return [...prev, ...(res.notifications || []).filter((x) => !seen.has(x.id))];
+      });
+      setDeviceHasMore(!!res.has_more);
+      setDeviceNextBeforeId(res.next_before_id ?? null);
+    } catch {
+      // ignore
+    } finally {
+      setDeviceLoadingMore(false);
+    }
+  }, [user, deviceHasMore, deviceLoadingMore, deviceNextBeforeId, devicePkgFilter]);
 
   const refreshAdminConfig = useCallback(async () => {
     if (!user) return;
@@ -345,18 +476,31 @@ export default function App() {
 
   const refreshNativeStatus = useCallback(async () => {
     if (!native) return;
-    const st = await getNativePushStatus();
+    const [st, cap] = await Promise.all([getNativePushStatus(), getCaptureStatus()]);
     setNativeStatus(st);
+    setCaptureStatus(cap);
   }, [native]);
 
   useEffect(() => {
     if (!user) return;
     refreshAllData();
+    loadInitialHomeFeed();
     refreshAdminConfig();
+    if (!native) {
+      refreshDeviceNotifs();
+    }
     if (native) {
       startNativePushService().then(() => refreshNativeStatus());
     }
-  }, [user, native, refreshAllData, refreshAdminConfig, refreshNativeStatus]);
+  }, [
+    user,
+    native,
+    refreshAllData,
+    loadInitialHomeFeed,
+    refreshAdminConfig,
+    refreshDeviceNotifs,
+    refreshNativeStatus,
+  ]);
 
   // Real-time SSE stream
   useEffect(() => {
@@ -373,10 +517,8 @@ export default function App() {
     es.addEventListener('push', (ev) => {
       try {
         const item: PushNotificationItem = JSON.parse((ev as MessageEvent).data);
-        setNotifications((prev) => {
-          if (prev.some((n) => n.id === item.id)) return prev;
-          return [item, ...prev];
-        });
+        setNotifications((prev) => (prev.some((n) => n.id === item.id) ? prev : [item, ...prev]));
+        setHomeNotifs((prev) => (prev.some((n) => n.id === item.id) ? prev : [item, ...prev]));
         playPingSound(item.priority === 'urgent' || item.event_type === 'alert');
         refreshAllData();
       } catch {
@@ -384,10 +526,26 @@ export default function App() {
       }
     });
 
+    es.addEventListener('device_notif', (ev) => {
+      if (native) return;
+      try {
+        const item: DeviceNotificationItem = JSON.parse((ev as MessageEvent).data);
+        setDeviceTotal((t) => t + 1);
+        setDeviceNotifs((prev) => {
+          if (prev.some((n) => n.id === item.id)) return prev;
+          if (devicePkgFilter !== 'all' && item.package_name !== devicePkgFilter) return prev;
+          return [item, ...prev];
+        });
+      } catch {
+        refreshDeviceNotifs();
+      }
+    });
+
     es.addEventListener('updated', (ev) => {
       try {
         const updated: PushNotificationItem = JSON.parse((ev as MessageEvent).data);
         setNotifications((prev) => prev.map((n) => (n.id === updated.id ? updated : n)));
+        setHomeNotifs((prev) => prev.map((n) => (n.id === updated.id ? updated : n)));
         refreshAllData();
       } catch {
         refreshAllData();
@@ -398,13 +556,17 @@ export default function App() {
       try {
         const parsed = JSON.parse((ev as MessageEvent).data);
         setNotifications((prev) => prev.filter((n) => n.id !== parsed.id));
+        setHomeNotifs((prev) => prev.filter((n) => n.id !== parsed.id));
         refreshAllData();
       } catch {
         refreshAllData();
       }
     });
 
-    es.addEventListener('refresh', () => refreshAllData());
+    es.addEventListener('refresh', () => {
+      refreshAllData();
+      loadInitialHomeFeed();
+    });
     es.addEventListener('device_status', () => refreshAllData());
 
     const timer = window.setInterval(refreshAllData, 30000);
@@ -413,7 +575,7 @@ export default function App() {
       setSseConnected(false);
       window.clearInterval(timer);
     };
-  }, [user, refreshAllData]);
+  }, [user, native, devicePkgFilter, refreshAllData, loadInitialHomeFeed, refreshDeviceNotifs]);
 
   const handleDirectLogin = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -457,6 +619,7 @@ export default function App() {
     setToken(null);
     setUser(null);
     setNotifications([]);
+    setHomeNotifs([]);
     setStats(null);
     setMenuOpen(false);
     showToast('Déconnecté');
@@ -466,6 +629,9 @@ export default function App() {
     try {
       await apiFetch(`/api/push/${id}/read`, { method: 'POST' });
       refreshAllData();
+      setHomeNotifs((prev) =>
+        prev.map((n) => (n.id === id ? { ...n, read_at: n.read_at || new Date().toISOString() } : n)),
+      );
     } catch {
       // ignore
     }
@@ -476,6 +642,7 @@ export default function App() {
       await apiFetch('/api/push/read-all', { method: 'POST' });
       showToast('Toutes les notifications marquées comme lues');
       refreshAllData();
+      loadInitialHomeFeed();
     } catch {
       // ignore
     }
@@ -485,7 +652,32 @@ export default function App() {
     try {
       await apiFetch(`/api/push/${id}`, { method: 'DELETE' });
       setNotifications((prev) => prev.filter((n) => n.id !== id));
+      setHomeNotifs((prev) => prev.filter((n) => n.id !== id));
       refreshAllData();
+    } catch {
+      // ignore
+    }
+  };
+
+  const handleDeleteDeviceNotif = async (id: number) => {
+    try {
+      await apiFetch(`/api/device-notifications/${id}`, { method: 'DELETE' });
+      setDeviceNotifs((prev) => prev.filter((n) => n.id !== id));
+      setDeviceTotal((t) => Math.max(0, t - 1));
+    } catch {
+      // ignore
+    }
+  };
+
+  const handleClearDeviceNotifs = async () => {
+    if (!window.confirm('Supprimer toutes les notifications capturées du téléphone ?')) return;
+    try {
+      await apiFetch('/api/device-notifications', { method: 'DELETE' });
+      setDeviceNotifs([]);
+      setDevicePackages([]);
+      setDeviceTotal(0);
+      setDeviceHasMore(false);
+      showToast('Historique téléphone effacé');
     } catch {
       // ignore
     }
@@ -651,7 +843,7 @@ export default function App() {
   }
 
   // =========================================================================
-  // LOGIN SCREEN (Strict Super-Admin Only + Direct APK Download Link on Web)
+  // LOGIN SCREEN
   // =========================================================================
   if (!user) {
     return (
@@ -788,8 +980,8 @@ export default function App() {
                 </span>
               </div>
               <p className="card-subtitle" style={{ marginBottom: 14 }}>
-                Installez l’application Super-Admin pour recevoir en direct les connexions,
-                changements et rapports de toutes vos apps.
+                Installez l’APK pour recevoir les alertes push en direct et synchroniser les
+                notifications de votre téléphone vers cette interface web.
               </p>
               {bootstrap?.apk?.available ? (
                 <div className="btn-row">
@@ -822,15 +1014,22 @@ export default function App() {
   }
 
   // =========================================================================
-  // AUTHENTICATED V2 CONTROL TOWER (Notifications ONLY + Ecosystem App Menu)
+  // AUTHENTICATED APP (DIVERGED WEB vs MOBILE APK)
   // =========================================================================
+  const headerTitle =
+    tab === 'home'
+      ? 'Accueil'
+      : tab === 'inbox'
+        ? 'Notifications'
+        : tab === 'device'
+          ? 'Notifs téléphone'
+          : 'Android, Écosystème & API';
+
   return (
     <div className="v2-layout">
       {toast && <div className="toast">{toast}</div>}
 
-      {menuOpen && (
-        <div className="sidebar-backdrop" onClick={() => setMenuOpen(false)} />
-      )}
+      {menuOpen && <div className="sidebar-backdrop" onClick={() => setMenuOpen(false)} />}
 
       {/* Sidebar / Mobile Drawer Menu */}
       <aside className={`sidebar ${menuOpen ? 'open' : ''}`}>
@@ -841,7 +1040,7 @@ export default function App() {
             </div>
             <div>
               <div className="brand-title">Oussamma Admin</div>
-              <div className="brand-sub">Tour de Contrôle V2</div>
+              <div className="brand-sub">{native ? 'Application APK' : 'Tour de Contrôle Web'}</div>
             </div>
           </div>
           <button
@@ -855,6 +1054,28 @@ export default function App() {
 
         <div className="menu-section-label">Tour de Contrôle</div>
         <div className="menu-list">
+          {/* APK-only Accueil (10 latest + infinite scroll) */}
+          {native && (
+            <button
+              className={`menu-item ${tab === 'home' ? 'active' : ''}`}
+              onClick={() => {
+                setTab('home');
+                setMenuOpen(false);
+                loadInitialHomeFeed();
+              }}
+            >
+              <span className="menu-item-left">
+                <Home size={17} />
+                <span className="menu-item-title">Accueil</span>
+              </span>
+              {(stats?.unread || 0) > 0 && (
+                <span className="pill danger" style={{ padding: '1px 7px', fontSize: 11 }}>
+                  {stats?.unread}
+                </span>
+              )}
+            </button>
+          )}
+
           <button
             className={`menu-item ${tab === 'inbox' ? 'active' : ''}`}
             onClick={() => {
@@ -866,18 +1087,41 @@ export default function App() {
               <Bell size={17} />
               <span className="menu-item-title">Notifications</span>
             </span>
-            {(stats?.unread || 0) > 0 && (
+            {!native && (stats?.unread || 0) > 0 && (
               <span className="pill danger" style={{ padding: '1px 7px', fontSize: 11 }}>
                 {stats?.unread}
               </span>
             )}
           </button>
 
+          {/* Web-only captured device notifications viewer */}
+          {!native && (
+            <button
+              className={`menu-item ${tab === 'device' ? 'active' : ''}`}
+              onClick={() => {
+                setTab('device');
+                setMenuOpen(false);
+                refreshDeviceNotifs();
+              }}
+            >
+              <span className="menu-item-left">
+                <Radar size={17} />
+                <span className="menu-item-title">Notifs téléphone</span>
+              </span>
+              {deviceTotal > 0 && (
+                <span className="pill accent" style={{ padding: '1px 7px', fontSize: 11 }}>
+                  {deviceTotal}
+                </span>
+              )}
+            </button>
+          )}
+
           <button
             className={`menu-item ${tab === 'app' ? 'active' : ''}`}
             onClick={() => {
               setTab('app');
               setMenuOpen(false);
+              if (native) refreshNativeStatus();
             }}
           >
             <span className="menu-item-left">
@@ -910,9 +1154,7 @@ export default function App() {
 
         <div className="sidebar-footer">
           <div style={{ fontWeight: 700, color: 'var(--text-secondary)' }}>{user.email}</div>
-          <div>
-            {sseConnected ? '● Flux temps réel actif' : '○ Reconnexion en cours…'}
-          </div>
+          <div>{sseConnected ? '● Flux temps réel actif' : '○ Reconnexion en cours…'}</div>
           <button
             className="btn btn-secondary btn-sm"
             style={{ marginTop: 8, width: '100%' }}
@@ -936,12 +1178,12 @@ export default function App() {
                 <Menu size={19} />
               </button>
               <div>
-                <div className="brand-title">
-                  {tab === 'inbox' ? 'Notifications' : 'Android, Écosystème & API'}
-                </div>
+                <div className="brand-title">{headerTitle}</div>
                 <div className="brand-sub">
                   {sseConnected ? 'Temps réel actif' : 'Reconnexion…'}
-                  {(stats?.unread || 0) > 0 ? ` · ${stats?.unread} non lue(s)` : ''}
+                  {(stats?.unread || 0) > 0 && tab !== 'device'
+                    ? ` · ${stats?.unread} non lue(s)`
+                    : ''}
                 </div>
               </div>
             </div>
@@ -949,7 +1191,11 @@ export default function App() {
             <div className="topbar-actions">
               <button
                 className="icon-btn"
-                onClick={() => refreshAllData()}
+                onClick={() => {
+                  refreshAllData();
+                  if (tab === 'home') loadInitialHomeFeed();
+                  if (tab === 'device') refreshDeviceNotifs();
+                }}
                 title="Actualiser"
                 aria-label="Actualiser"
               >
@@ -982,10 +1228,99 @@ export default function App() {
         </header>
 
         <main className="main-container" style={{ maxWidth: 1120 }}>
-          {/* ======================== NOTIFICATIONS FEED (ONLY) ======================== */}
+          {/* ======================== APK ACCUEIL (10 LATEST + INFINITE SCROLL) ======================== */}
+          {tab === 'home' && (
+            <section className="notif-list">
+              {homeNotifs.length === 0 ? (
+                <div className="card">
+                  <div className="empty-state">
+                    <Bell size={34} style={{ opacity: 0.45 }} />
+                    <div style={{ fontWeight: 700, color: 'var(--text)' }}>
+                      Aucune notification pour le moment
+                    </div>
+                    <div style={{ fontSize: 13 }}>
+                      Les 10 dernières notifications apparaîtront ici dès leur réception.
+                    </div>
+                  </div>
+                </div>
+              ) : (
+                <>
+                  {homeNotifs.map((n) => {
+                    const ev = getEventMeta(n.event_type, n.priority);
+                    return (
+                      <div
+                        key={n.id}
+                        className={`notif-item ${!n.read_at ? 'unread' : ''} ${
+                          n.priority === 'urgent' || n.event_type === 'alert' ? 'urgent' : ''
+                        }`}
+                        onClick={() => {
+                          if (!n.read_at) handleMarkRead(n.id);
+                        }}
+                      >
+                        <div className="notif-top">
+                          <div style={{ display: 'flex', flexDirection: 'column', gap: 5 }}>
+                            <div className="btn-row" style={{ gap: 6 }}>
+                              <span className={`event-badge ${ev.cls}`}>
+                                {ev.icon} {ev.label}
+                              </span>
+                              <span className="pill muted" style={{ fontSize: 11 }}>
+                                {n.source || n.app_slug || 'Système'}
+                              </span>
+                            </div>
+                            <h3 className="notif-title">{n.title}</h3>
+                          </div>
+                          {!n.read_at && (
+                            <span className="pill accent" style={{ fontSize: 10.5 }}>
+                              Nouveau
+                            </span>
+                          )}
+                        </div>
+                        <p className="notif-body">{n.body}</p>
+                        <div className="notif-meta">
+                          <span>{formatRelative(n.created_at)}</span>
+                          <div className="btn-row" style={{ gap: 6 }}>
+                            {n.url && (
+                              <button
+                                type="button"
+                                className="btn btn-secondary btn-sm"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  openExternalApp(n.url!);
+                                }}
+                              >
+                                <ExternalLink size={13} /> Ouvrir
+                              </button>
+                            )}
+                          </div>
+                        </div>
+                      </div>
+                    );
+                  })}
+
+                  <div ref={homeSentinelRef} style={{ padding: '10px 0', textAlign: 'center' }}>
+                    {homeHasMore ? (
+                      <button
+                        type="button"
+                        className="btn btn-secondary btn-sm"
+                        disabled={homeLoadingMore}
+                        onClick={loadMoreHomeFeed}
+                      >
+                        {homeLoadingMore ? 'Chargement…' : 'Charger les 10 suivantes'}
+                      </button>
+                    ) : (
+                      <span style={{ fontSize: 12, color: 'var(--text-muted)' }}>
+                        Toutes les notifications sont affichées ({homeNotifs.length})
+                      </span>
+                    )}
+                  </div>
+                </>
+              )}
+            </section>
+          )}
+
+          {/* ======================== NOTIFICATIONS (EXISTING MENU UNCHANGED) ======================== */}
           {tab === 'inbox' && (
             <>
-              {/* Compact Android Device Presence Banner */}
               <div className={`status-banner ${onlineAndroidDevice ? 'online' : 'offline'}`}>
                 <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
                   <Smartphone size={19} />
@@ -1023,7 +1358,6 @@ export default function App() {
                 </div>
               </div>
 
-              {/* KPI Stats */}
               <div className="stats-grid">
                 <div className="stat-card">
                   <span className="stat-label">Total</span>
@@ -1049,7 +1383,6 @@ export default function App() {
                 </div>
               </div>
 
-              {/* Notifications List Card */}
               <section className="card">
                 <div className="card-header">
                   <div>
@@ -1203,89 +1536,276 @@ export default function App() {
             </>
           )}
 
+          {/* ======================== WEB: CAPTURED ANDROID DEVICE NOTIFICATIONS ======================== */}
+          {tab === 'device' && !native && (
+            <section className="card">
+              <div className="card-header">
+                <div>
+                  <h2 className="card-title">
+                    <Radar size={19} style={{ color: 'var(--accent)' }} />
+                    Notifications capturées du téléphone ({deviceTotal})
+                  </h2>
+                  <p className="card-subtitle">
+                    Notifications reçues sur votre appareil Android (nécessite d’activer la capture
+                    dans l’APK → Android &amp; API).
+                  </p>
+                </div>
+                {deviceTotal > 0 && (
+                  <button
+                    type="button"
+                    className="btn btn-danger btn-sm"
+                    onClick={handleClearDeviceNotifs}
+                  >
+                    <Trash2 size={13} /> Tout effacer
+                  </button>
+                )}
+              </div>
+
+              <div className="filter-bar">
+                <select
+                  className="select"
+                  style={{ width: 'auto', minWidth: 220, padding: '7px 11px', fontSize: 13 }}
+                  value={devicePkgFilter}
+                  onChange={(e) => {
+                    const pkg = e.target.value;
+                    setDevicePkgFilter(pkg);
+                    refreshDeviceNotifs(pkg);
+                  }}
+                >
+                  <option value="all">Toutes les apps Android ({deviceTotal})</option>
+                  {devicePackages.map((p) => (
+                    <option key={p.package_name} value={p.package_name}>
+                      {p.app_name || p.package_name} ({p.count})
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              {deviceNotifs.length === 0 ? (
+                <div className="empty-state">
+                  <Smartphone size={32} style={{ opacity: 0.45 }} />
+                  <div style={{ fontWeight: 700, color: 'var(--text)' }}>
+                    Aucune notification capturée pour le moment
+                  </div>
+                  <div style={{ fontSize: 13 }}>
+                    Sur votre téléphone : ouvrez l’APK Oussamma Admin → <strong>Android &amp; API</strong> →
+                    autorisez l’accès aux notifications et activez la capture.
+                  </div>
+                </div>
+              ) : (
+                <div className="notif-list">
+                  {deviceNotifs.map((d) => (
+                    <div key={d.id} className="notif-item">
+                      <div className="notif-top">
+                        <div style={{ display: 'flex', flexDirection: 'column', gap: 5 }}>
+                          <div className="btn-row" style={{ gap: 6 }}>
+                            <span className="pill accent" style={{ fontSize: 11 }}>
+                              {d.app_name || d.package_name}
+                            </span>
+                            <span className="pill muted" style={{ fontSize: 11 }}>
+                              {d.device_name}
+                            </span>
+                          </div>
+                          <h3 className="notif-title">{d.title || d.app_name}</h3>
+                        </div>
+                        <button
+                          type="button"
+                          className="btn btn-danger btn-sm"
+                          onClick={() => handleDeleteDeviceNotif(d.id)}
+                          title="Supprimer"
+                        >
+                          <Trash2 size={13} />
+                        </button>
+                      </div>
+                      {d.body && <p className="notif-body">{d.body}</p>}
+                      <div className="notif-meta">
+                        <span>
+                          {d.package_name} · {formatDateTime(d.posted_at)}
+                        </span>
+                      </div>
+                    </div>
+                  ))}
+
+                  {deviceHasMore && (
+                    <div style={{ textAlign: 'center', paddingTop: 8 }}>
+                      <button
+                        type="button"
+                        className="btn btn-secondary btn-sm"
+                        disabled={deviceLoadingMore}
+                        onClick={loadMoreDeviceNotifs}
+                      >
+                        {deviceLoadingMore ? 'Chargement…' : 'Charger plus'}
+                      </button>
+                    </div>
+                  )}
+                </div>
+              )}
+            </section>
+          )}
+
           {/* ======================== ANDROID, ECOSYSTEM SYNC & API ======================== */}
           {tab === 'app' && (
             <>
               {native && (
-                <section className="card">
-                  <div className="card-header">
-                    <div>
-                      <h2 className="card-title">
-                        <Smartphone size={19} style={{ color: 'var(--accent)' }} />
-                        Service Push Android natif
-                      </h2>
-                      <p className="card-subtitle">
-                        Maintient la réception instantanée même écran verrouillé ou app fermée.
-                      </p>
+                <>
+                  {/* Capture Android device notifications card (APK only) */}
+                  <section className="card">
+                    <div className="card-header">
+                      <div>
+                        <h2 className="card-title">
+                          <Radar size={19} style={{ color: 'var(--accent)' }} />
+                          Capture des notifications de l’appareil
+                        </h2>
+                        <p className="card-subtitle">
+                          Enregistre les notifications reçues sur votre téléphone vers{' '}
+                          <strong>admin.oussamma.tn</strong> (consultables sur le Web).
+                        </p>
+                      </div>
+                      <span
+                        className={`pill ${
+                          captureStatus.granted && captureStatus.enabled
+                            ? 'success'
+                            : captureStatus.granted
+                              ? 'warning'
+                              : 'danger'
+                        }`}
+                      >
+                        <span className="dot" />
+                        {captureStatus.granted && captureStatus.enabled
+                          ? 'Active'
+                          : captureStatus.granted
+                            ? 'En pause'
+                            : 'Permission requise'}
+                      </span>
                     </div>
-                    <span className={`pill ${nativeStatus?.running ? 'success' : 'danger'}`}>
-                      <span className="dot" />
-                      {nativeStatus?.running ? 'Actif en arrière-plan' : 'Arrêté'}
-                    </span>
-                  </div>
 
-                  <div className="btn-row" style={{ marginBottom: 14 }}>
-                    <span
-                      className={`pill ${
-                        nativeStatus?.notificationsEnabled ? 'success' : 'danger'
-                      }`}
-                    >
-                      Notifications : {nativeStatus?.notificationsEnabled ? 'Autorisées' : 'Bloquées'}
-                    </span>
-                    <span
-                      className={`pill ${
-                        nativeStatus?.ignoringBatteryOptimizations ? 'success' : 'warning'
-                      }`}
-                    >
-                      Batterie :{' '}
-                      {nativeStatus?.ignoringBatteryOptimizations
-                        ? 'Non restreinte (OK)'
-                        : 'Optimisée (à désactiver)'}
-                    </span>
-                  </div>
+                    <div className="btn-row" style={{ marginBottom: 14 }}>
+                      <span className={`pill ${captureStatus.granted ? 'success' : 'danger'}`}>
+                        Accès Android : {captureStatus.granted ? 'Autorisé' : 'Non autorisé'}
+                      </span>
+                      <span className={`pill ${captureStatus.enabled ? 'success' : 'muted'}`}>
+                        Synchronisation Web : {captureStatus.enabled ? 'Activée' : 'Désactivée'}
+                      </span>
+                    </div>
 
-                  <div className="btn-row">
-                    <button
-                      type="button"
-                      className="btn btn-primary"
-                      onClick={async () => {
-                        await requestNotificationPermission();
-                        const ok = await startNativePushService();
-                        await refreshNativeStatus();
-                        showToast(ok ? 'Service Push Android démarré !' : 'Impossible de démarrer');
-                      }}
-                    >
-                      <Radio size={16} /> Démarrer / Relancer le service
-                    </button>
-
-                    {!nativeStatus?.ignoringBatteryOptimizations && (
+                    <div className="btn-row">
                       <button
                         type="button"
                         className="btn btn-secondary"
                         onClick={async () => {
-                          await requestUnrestrictedBattery();
-                          setTimeout(refreshNativeStatus, 1500);
+                          await openNotificationListenerSettings();
+                          setTimeout(refreshNativeStatus, 2000);
                         }}
                       >
-                        <BatteryCharging size={16} /> Autoriser hors batterie
+                        <Settings size={16} />
+                        {captureStatus.granted
+                          ? 'Paramètres d’accès'
+                          : 'Autoriser l’accès aux notifications'}
                       </button>
-                    )}
 
-                    <button
-                      type="button"
-                      className="btn btn-secondary"
-                      onClick={async () => {
-                        const ok = await triggerNativeLocalTest(
-                          'Test local Oussamma Admin',
-                          'Les notifications Android fonctionnent parfaitement !',
-                        );
-                        showToast(ok ? 'Notification locale envoyée' : 'Permission requise');
-                      }}
-                    >
-                      <BellRing size={16} /> Test notif locale
-                    </button>
-                  </div>
-                </section>
+                      <button
+                        type="button"
+                        className={captureStatus.enabled ? 'btn btn-danger' : 'btn btn-primary'}
+                        onClick={async () => {
+                          const next = !captureStatus.enabled;
+                          const st = await setCaptureEnabled(next);
+                          setCaptureStatus(st);
+                          showToast(
+                            next
+                              ? st.granted
+                                ? 'Capture activée : les notifs sont envoyées vers le Web'
+                                : 'Capture activée — autorisez maintenant l’accès Android'
+                              : 'Capture désactivée',
+                          );
+                        }}
+                      >
+                        <Radar size={16} />
+                        {captureStatus.enabled ? 'Désactiver la capture' : 'Activer la capture'}
+                      </button>
+                    </div>
+                  </section>
+
+                  <section className="card">
+                    <div className="card-header">
+                      <div>
+                        <h2 className="card-title">
+                          <Smartphone size={19} style={{ color: 'var(--accent)' }} />
+                          Service Push Android natif
+                        </h2>
+                        <p className="card-subtitle">
+                          Maintient la réception instantanée même écran verrouillé ou app fermée.
+                        </p>
+                      </div>
+                      <span className={`pill ${nativeStatus?.running ? 'success' : 'danger'}`}>
+                        <span className="dot" />
+                        {nativeStatus?.running ? 'Actif en arrière-plan' : 'Arrêté'}
+                      </span>
+                    </div>
+
+                    <div className="btn-row" style={{ marginBottom: 14 }}>
+                      <span
+                        className={`pill ${
+                          nativeStatus?.notificationsEnabled ? 'success' : 'danger'
+                        }`}
+                      >
+                        Notifications :{' '}
+                        {nativeStatus?.notificationsEnabled ? 'Autorisées' : 'Bloquées'}
+                      </span>
+                      <span
+                        className={`pill ${
+                          nativeStatus?.ignoringBatteryOptimizations ? 'success' : 'warning'
+                        }`}
+                      >
+                        Batterie :{' '}
+                        {nativeStatus?.ignoringBatteryOptimizations
+                          ? 'Non restreinte (OK)'
+                          : 'Optimisée (à désactiver)'}
+                      </span>
+                    </div>
+
+                    <div className="btn-row">
+                      <button
+                        type="button"
+                        className="btn btn-primary"
+                        onClick={async () => {
+                          await requestNotificationPermission();
+                          const ok = await startNativePushService();
+                          await refreshNativeStatus();
+                          showToast(ok ? 'Service Push Android démarré !' : 'Impossible de démarrer');
+                        }}
+                      >
+                        <Radio size={16} /> Démarrer / Relancer le service
+                      </button>
+
+                      {!nativeStatus?.ignoringBatteryOptimizations && (
+                        <button
+                          type="button"
+                          className="btn btn-secondary"
+                          onClick={async () => {
+                            await requestUnrestrictedBattery();
+                            setTimeout(refreshNativeStatus, 1500);
+                          }}
+                        >
+                          <BatteryCharging size={16} /> Autoriser hors batterie
+                        </button>
+                      )}
+
+                      <button
+                        type="button"
+                        className="btn btn-secondary"
+                        onClick={async () => {
+                          const ok = await triggerNativeLocalTest(
+                            'Test local Oussamma Admin',
+                            'Les notifications Android fonctionnent parfaitement !',
+                          );
+                          showToast(ok ? 'Notification locale envoyée' : 'Permission requise');
+                        }}
+                      >
+                        <BellRing size={16} /> Test notif locale
+                      </button>
+                    </div>
+                  </section>
+                </>
               )}
 
               {/* APK Download Card */}
@@ -1310,11 +1830,7 @@ export default function App() {
                 </div>
 
                 <div className="btn-row">
-                  <a
-                    className="btn btn-primary"
-                    href={apkFullUrl}
-                    download="oussamma-admin.apk"
-                  >
+                  <a className="btn btn-primary" href={apkFullUrl} download="oussamma-admin.apk">
                     <Download size={16} /> Télécharger oussamma-admin.apk
                   </a>
                   <button
