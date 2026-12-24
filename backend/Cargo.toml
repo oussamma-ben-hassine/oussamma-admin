@@ -1,6 +1,6 @@
 [package]
 name = "oussamma_admin"
-version = "2.0.0"
+version = "2.1.0"
 edition = "2021"
 authors = ["Oussama Ben Hassine <oussama@oussamma.tn>"]
 description = "admin.oussamma.tn — Tour de Contrôle Super-Admin & Notifications Push Android (APK)"

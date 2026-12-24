@@ -523,6 +523,25 @@ pub async fn clear_notifications_handler(
     Ok(Json(json!({ "ok": true })))
 }
 
+pub async fn clear_read_notifications_handler(
+    State(state): State<AppState>,
+    _auth: SuperAdminAuth,
+) -> ApiResult<serde_json::Value> {
+    let deleted = {
+        let conn = state
+            .db
+            .lock()
+            .map_err(|_| api_error(StatusCode::INTERNAL_SERVER_ERROR, "DB lock"))?;
+        conn.execute(
+            "DELETE FROM push_notifications WHERE read_at IS NOT NULL",
+            [],
+        )
+        .map_err(db_err)?
+    };
+    state.emit_event("refresh", json!({ "action": "cleared_read", "deleted": deleted }));
+    Ok(Json(json!({ "ok": true, "deleted": deleted })))
+}
+
 pub async fn push_stats_handler(
     State(state): State<AppState>,
     _auth: SuperAdminAuth,

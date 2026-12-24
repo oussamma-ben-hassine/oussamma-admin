@@ -28,6 +28,7 @@ import {
   Radar,
   Radio,
   RefreshCw,
+  Search,
   Server,
   Settings,
   Shield,
@@ -80,6 +81,7 @@ import {
   User,
 } from './types';
 import { ChatView } from './components/ChatView';
+import { SwipeableNotifCard } from './components/SwipeableNotifCard';
 
 type TabKey = 'home' | 'inbox' | 'device' | 'recap' | 'chat' | 'app';
 type FilterKey = 'all' | 'unread' | 'login' | 'change' | 'report' | 'alert';
@@ -176,6 +178,33 @@ function formatRelative(iso?: string | null): string {
   return formatDateTime(iso);
 }
 
+function getDateGroupLabel(iso?: string | null): string {
+  if (!iso) return 'Plus tôt';
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return 'Plus tôt';
+  const now = new Date();
+  const startToday = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
+  const startTarget = new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime();
+  const diffDays = Math.round((startToday - startTarget) / 86400000);
+  if (diffDays <= 0) return "Aujourd'hui";
+  if (diffDays === 1) return 'Hier';
+  return d.toLocaleDateString('fr-FR', { weekday: 'long', day: 'numeric', month: 'long' });
+}
+
+function groupByDate<T>(items: T[], getIso: (item: T) => string): Array<{ label: string; items: T[] }> {
+  const groups: Array<{ label: string; items: T[] }> = [];
+  for (const item of items) {
+    const label = getDateGroupLabel(getIso(item));
+    const last = groups[groups.length - 1];
+    if (last && last.label === label) {
+      last.items.push(item);
+    } else {
+      groups.push({ label, items: [item] });
+    }
+  }
+  return groups;
+}
+
 export default function App() {
   const native = isNativeApp();
 
@@ -206,6 +235,7 @@ export default function App() {
   const [notifications, setNotifications] = useState<PushNotificationItem[]>([]);
   const [filter, setFilter] = useState<FilterKey>('all');
   const [appFilter, setAppFilter] = useState<string>('all');
+  const [notifSearch, setNotifSearch] = useState('');
   const [stats, setStats] = useState<PushStatsResponse | null>(null);
   const [sseConnected, setSseConnected] = useState(false);
 
@@ -214,6 +244,7 @@ export default function App() {
   const [devicePackages, setDevicePackages] = useState<DevicePackageSummary[]>([]);
   const [devicePkgFilter, setDevicePkgFilter] = useState<string>('all');
   const [devicePrioFilter, setDevicePrioFilter] = useState<string>('all');
+  const [deviceSearch, setDeviceSearch] = useState('');
   const [analyzingId, setAnalyzingId] = useState<number | null>(null);
   const [deviceTotal, setDeviceTotal] = useState(0);
   const [deviceHasMore, setDeviceHasMore] = useState(false);
@@ -701,9 +732,37 @@ export default function App() {
       await apiFetch(`/api/push/${id}`, { method: 'DELETE' });
       setNotifications((prev) => prev.filter((n) => n.id !== id));
       setHomeNotifs((prev) => prev.filter((n) => n.id !== id));
+      showToast('Notification supprimée');
       refreshAllData();
     } catch {
       // ignore
+    }
+  };
+
+  const handleClearReadNotifications = async () => {
+    if (!window.confirm('Supprimer toutes les notifications déjà lues ?')) return;
+    try {
+      const res = await apiFetch<{ deleted?: number }>('/api/push/clear-read', { method: 'DELETE' });
+      setNotifications((prev) => prev.filter((n) => !n.read_at));
+      setHomeNotifs((prev) => prev.filter((n) => !n.read_at));
+      showToast(`${res.deleted ?? 0} notification(s) lue(s) supprimée(s)`);
+      refreshAllData();
+    } catch {
+      showToast('Erreur lors de la suppression');
+    }
+  };
+
+  const handleClearAllNotifications = async () => {
+    if (!window.confirm('Supprimer définitivement TOUTES les notifications ?')) return;
+    try {
+      await apiFetch('/api/push/notifications', { method: 'DELETE' });
+      setNotifications([]);
+      setHomeNotifs([]);
+      setHomeHasMore(false);
+      showToast('Toutes les notifications ont été supprimées');
+      refreshAllData();
+    } catch {
+      showToast('Erreur lors de la suppression');
     }
   };
 
@@ -909,17 +968,61 @@ export default function App() {
   const ecosystemApps = bootstrap?.apps && bootstrap.apps.length > 0 ? bootstrap.apps : DEFAULT_APPS;
   const apkFullUrl = `${getAbsoluteBaseUrl()}/api/download/apk`;
 
+  const filterCounts = useMemo(() => {
+    const byApp = notifications.filter(
+      (n) => appFilter === 'all' || (n.app_slug || 'system') === appFilter,
+    );
+    return {
+      all: byApp.length,
+      unread: byApp.filter((n) => !n.read_at).length,
+      login: byApp.filter((n) => n.event_type === 'login').length,
+      change: byApp.filter((n) => n.event_type === 'change').length,
+      report: byApp.filter((n) => n.event_type === 'report').length,
+      alert: byApp.filter((n) => n.event_type === 'alert' || n.priority === 'urgent').length,
+      readCount: byApp.filter((n) => !!n.read_at).length,
+    };
+  }, [notifications, appFilter]);
+
   const filteredNotifications = useMemo(() => {
+    const q = notifSearch.trim().toLowerCase();
     return notifications.filter((n) => {
       if (appFilter !== 'all' && (n.app_slug || 'system') !== appFilter) return false;
-      if (filter === 'unread') return !n.read_at;
-      if (filter === 'login') return n.event_type === 'login';
-      if (filter === 'change') return n.event_type === 'change';
-      if (filter === 'report') return n.event_type === 'report';
-      if (filter === 'alert') return n.event_type === 'alert' || n.priority === 'urgent';
+      if (filter === 'unread' && n.read_at) return false;
+      if (filter === 'login' && n.event_type !== 'login') return false;
+      if (filter === 'change' && n.event_type !== 'change') return false;
+      if (filter === 'report' && n.event_type !== 'report') return false;
+      if (filter === 'alert' && n.event_type !== 'alert' && n.priority !== 'urgent') return false;
+      if (q) {
+        const hay = `${n.title} ${n.body} ${n.source || ''} ${n.app_slug || ''}`.toLowerCase();
+        if (!hay.includes(q)) return false;
+      }
       return true;
     });
-  }, [notifications, filter, appFilter]);
+  }, [notifications, filter, appFilter, notifSearch]);
+
+  const groupedHomeNotifs = useMemo(
+    () => groupByDate(homeNotifs, (n) => n.created_at),
+    [homeNotifs],
+  );
+
+  const groupedInboxNotifs = useMemo(
+    () => groupByDate(filteredNotifications, (n) => n.created_at),
+    [filteredNotifications],
+  );
+
+  const filteredDeviceNotifs = useMemo(() => {
+    const q = deviceSearch.trim().toLowerCase();
+    if (!q) return deviceNotifs;
+    return deviceNotifs.filter((d) => {
+      const hay = `${d.title || ''} ${d.body || ''} ${d.big_text || ''} ${d.app_name || ''} ${d.package_name || ''} ${d.ai_summary || ''}`.toLowerCase();
+      return hay.includes(q);
+    });
+  }, [deviceNotifs, deviceSearch]);
+
+  const groupedDeviceNotifs = useMemo(
+    () => groupByDate(filteredDeviceNotifs, (d) => d.posted_at),
+    [filteredDeviceNotifs],
+  );
 
   const onlineAndroidDevice = useMemo(
     () => (stats?.devices || []).find((d) => d.online),
@@ -1364,7 +1467,33 @@ export default function App() {
         <main className="main-container" style={{ maxWidth: 1120 }}>
           {/* ======================== APK ACCUEIL (10 LATEST + INFINITE SCROLL) ======================== */}
           {tab === 'home' && (
-            <section className="notif-list">
+            <section>
+              {homeNotifs.length > 0 && (
+                <div className="home-header-bar">
+                  <span className="home-hint swipe-hint-mobile">
+                    Glissez à gauche pour supprimer
+                  </span>
+                  <div className="btn-row" style={{ gap: 6, marginLeft: 'auto' }}>
+                    {(stats?.unread || 0) > 0 && (
+                      <button
+                        type="button"
+                        className="btn btn-secondary btn-sm"
+                        onClick={handleMarkAllRead}
+                      >
+                        <CheckCheck size={13} /> Tout lu
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      className="btn btn-danger btn-sm"
+                      onClick={handleClearAllNotifications}
+                    >
+                      <Trash2 size={13} /> Tout effacer
+                    </button>
+                  </div>
+                </div>
+              )}
+
               {homeNotifs.length === 0 ? (
                 <div className="card">
                   <div className="empty-state">
@@ -1378,58 +1507,85 @@ export default function App() {
                   </div>
                 </div>
               ) : (
-                <>
-                  {homeNotifs.map((n) => {
-                    const ev = getEventMeta(n.event_type, n.priority);
-                    return (
-                      <div
-                        key={n.id}
-                        className={`notif-item ${!n.read_at ? 'unread' : ''} ${
-                          n.priority === 'urgent' || n.event_type === 'alert' ? 'urgent' : ''
-                        }`}
-                        onClick={() => {
-                          if (!n.read_at) handleMarkRead(n.id);
-                        }}
-                      >
-                        <div className="notif-top">
-                          <div style={{ display: 'flex', flexDirection: 'column', gap: 5 }}>
-                            <div className="btn-row" style={{ gap: 6 }}>
-                              <span className={`event-badge ${ev.cls}`}>
-                                {ev.icon} {ev.label}
-                              </span>
-                              <span className="pill muted" style={{ fontSize: 11 }}>
-                                {n.source || n.app_slug || 'Système'}
-                              </span>
-                            </div>
-                            <h3 className="notif-title">{n.title}</h3>
-                          </div>
-                          {!n.read_at && (
-                            <span className="pill accent" style={{ fontSize: 10.5 }}>
-                              Nouveau
-                            </span>
-                          )}
-                        </div>
-                        <p className="notif-body">{n.body}</p>
-                        <div className="notif-meta">
-                          <span>{formatRelative(n.created_at)}</span>
-                          <div className="btn-row" style={{ gap: 6 }}>
-                            {n.url && (
-                              <button
-                                type="button"
-                                className="btn btn-secondary btn-sm"
-                                onClick={(e) => {
-                                  e.stopPropagation();
-                                  openExternalApp(n.url!);
-                                }}
-                              >
-                                <ExternalLink size={13} /> Ouvrir
-                              </button>
+                <div className="notif-list">
+                  {groupedHomeNotifs.map((group) => (
+                    <React.Fragment key={group.label}>
+                      <div className="notif-group-header">{group.label}</div>
+                      {group.items.map((n) => {
+                        const ev = getEventMeta(n.event_type, n.priority);
+                        const isUrgent = n.priority === 'urgent' || n.event_type === 'alert';
+                        return (
+                          <SwipeableNotifCard
+                            key={n.id}
+                            className={`${!n.read_at ? 'is-unread' : ''} ${isUrgent ? 'is-urgent' : ''}`}
+                            onClick={() => {
+                              if (!n.read_at) handleMarkRead(n.id);
+                            }}
+                            onDelete={() => handleDelete(n.id)}
+                          >
+                            {(triggerDelete) => (
+                              <>
+                                <div className={`ncard-avatar ${ev.cls}`}>
+                                  {ev.icon}
+                                  {!n.read_at && <span className="ncard-unread-dot" />}
+                                </div>
+                                <div className="ncard-main">
+                                  <div className="ncard-head">
+                                    <h3 className="ncard-title">{n.title}</h3>
+                                    <span
+                                      className="ncard-time"
+                                      title={formatDateTime(n.created_at)}
+                                    >
+                                      {formatRelative(n.created_at)}
+                                    </span>
+                                  </div>
+                                  <p className="ncard-body">{n.body}</p>
+                                  <div className="ncard-foot">
+                                    <div className="ncard-tags">
+                                      <span className={`event-badge ${ev.cls}`}>
+                                        {ev.label}
+                                      </span>
+                                      <span className="ncard-tag">
+                                        {n.source || n.app_slug || 'Système'}
+                                      </span>
+                                    </div>
+                                    <div className="ncard-actions">
+                                      {n.url && (
+                                        <button
+                                          type="button"
+                                          className="ncard-icon-btn"
+                                          onClick={(e) => {
+                                            e.stopPropagation();
+                                            openExternalApp(n.url!);
+                                          }}
+                                          title="Ouvrir"
+                                          aria-label="Ouvrir le lien"
+                                        >
+                                          <ExternalLink size={14} />
+                                        </button>
+                                      )}
+                                      <button
+                                        type="button"
+                                        className="ncard-icon-btn danger"
+                                        onClick={(e) => {
+                                          e.stopPropagation();
+                                          triggerDelete();
+                                        }}
+                                        title="Supprimer"
+                                        aria-label="Supprimer la notification"
+                                      >
+                                        <Trash2 size={14} />
+                                      </button>
+                                    </div>
+                                  </div>
+                                </div>
+                              </>
                             )}
-                          </div>
-                        </div>
-                      </div>
-                    );
-                  })}
+                          </SwipeableNotifCard>
+                        );
+                      })}
+                    </React.Fragment>
+                  ))}
 
                   <div ref={homeSentinelRef} style={{ padding: '10px 0', textAlign: 'center' }}>
                     {homeHasMore ? (
@@ -1447,12 +1603,12 @@ export default function App() {
                       </span>
                     )}
                   </div>
-                </>
+                </div>
               )}
             </section>
           )}
 
-          {/* ======================== NOTIFICATIONS (EXISTING MENU UNCHANGED) ======================== */}
+          {/* ======================== NOTIFICATIONS (MODERN DESIGN + DELETE) ======================== */}
           {tab === 'inbox' && (
             <>
               <div className={`status-banner ${onlineAndroidDevice ? 'online' : 'offline'}`}>
@@ -1492,28 +1648,48 @@ export default function App() {
                 </div>
               </div>
 
-              <div className="stats-grid">
-                <div className="stat-card">
-                  <span className="stat-label">Total</span>
-                  <span className="stat-value">{stats?.total ?? 0}</span>
+              <div className="notif-kpi-strip">
+                <div className="notif-kpi">
+                  <div className="notif-kpi-icon muted">
+                    <Bell size={18} />
+                  </div>
+                  <div>
+                    <div className="notif-kpi-val">{stats?.total ?? 0}</div>
+                    <div className="notif-kpi-lbl">Total</div>
+                  </div>
                 </div>
-                <div className="stat-card">
-                  <span className="stat-label">Non lues</span>
-                  <span className="stat-value" style={{ color: 'var(--accent)' }}>
-                    {stats?.unread ?? 0}
-                  </span>
+                <div className="notif-kpi">
+                  <div className="notif-kpi-icon">
+                    <BellRing size={18} />
+                  </div>
+                  <div>
+                    <div className="notif-kpi-val" style={{ color: 'var(--accent)' }}>
+                      {stats?.unread ?? 0}
+                    </div>
+                    <div className="notif-kpi-lbl">Non lues</div>
+                  </div>
                 </div>
-                <div className="stat-card">
-                  <span className="stat-label">Reçues Android</span>
-                  <span className="stat-value" style={{ color: 'var(--success)' }}>
-                    {stats?.delivered ?? 0}
-                  </span>
+                <div className="notif-kpi">
+                  <div className="notif-kpi-icon success">
+                    <CheckCheck size={18} />
+                  </div>
+                  <div>
+                    <div className="notif-kpi-val" style={{ color: 'var(--success)' }}>
+                      {stats?.delivered ?? 0}
+                    </div>
+                    <div className="notif-kpi-lbl">Reçues Android</div>
+                  </div>
                 </div>
-                <div className="stat-card">
-                  <span className="stat-label">Alertes urgentes</span>
-                  <span className="stat-value" style={{ color: 'var(--danger)' }}>
-                    {stats?.urgent ?? 0}
-                  </span>
+                <div className="notif-kpi">
+                  <div className="notif-kpi-icon danger">
+                    <AlertTriangle size={18} />
+                  </div>
+                  <div>
+                    <div className="notif-kpi-val" style={{ color: 'var(--danger)' }}>
+                      {stats?.urgent ?? 0}
+                    </div>
+                    <div className="notif-kpi-lbl">Urgentes</div>
+                  </div>
                 </div>
               </div>
 
@@ -1525,58 +1701,105 @@ export default function App() {
                       Flux des notifications ({filteredNotifications.length})
                     </h2>
                     <p className="card-subtitle">
-                      Connexions, changements, rapports et alertes de toutes vos applications.
+                      Connexions, changements, rapports et alertes en temps réel.
+                      <span className="swipe-hint-mobile"> Glissez à gauche pour supprimer.</span>
                     </p>
                   </div>
-                  {(stats?.unread || 0) > 0 && (
-                    <button
-                      type="button"
-                      className="btn btn-secondary btn-sm"
-                      onClick={handleMarkAllRead}
-                    >
-                      <CheckCheck size={14} /> Tout marquer lu
-                    </button>
-                  )}
+                  <div className="btn-row" style={{ gap: 6 }}>
+                    {(stats?.unread || 0) > 0 && (
+                      <button
+                        type="button"
+                        className="btn btn-secondary btn-sm"
+                        onClick={handleMarkAllRead}
+                      >
+                        <CheckCheck size={14} /> Tout lu
+                      </button>
+                    )}
+                    {filterCounts.readCount > 0 && (
+                      <button
+                        type="button"
+                        className="btn btn-secondary btn-sm"
+                        onClick={handleClearReadNotifications}
+                        title="Supprimer uniquement les notifications déjà lues"
+                      >
+                        <Trash2 size={14} /> Effacer lues
+                      </button>
+                    )}
+                    {(stats?.total || 0) > 0 && (
+                      <button
+                        type="button"
+                        className="btn btn-danger btn-sm"
+                        onClick={handleClearAllNotifications}
+                        title="Supprimer toutes les notifications"
+                      >
+                        <Trash2 size={14} /> Tout effacer
+                      </button>
+                    )}
+                  </div>
                 </div>
 
-                <div className="filter-bar">
-                  <div className="filter-chips">
+                <div className="notif-toolbar">
+                  <div className="notif-search-row">
+                    <div className="notif-search-box">
+                      <Search size={15} className="notif-search-icon" />
+                      <input
+                        type="search"
+                        className="notif-search-input"
+                        placeholder="Rechercher un titre, message ou app…"
+                        value={notifSearch}
+                        onChange={(e) => setNotifSearch(e.target.value)}
+                      />
+                      {notifSearch && (
+                        <button
+                          type="button"
+                          className="notif-search-clear"
+                          onClick={() => setNotifSearch('')}
+                          aria-label="Effacer la recherche"
+                        >
+                          <X size={13} />
+                        </button>
+                      )}
+                    </div>
+
+                    <select
+                      className="select"
+                      style={{ width: 'auto', minWidth: 175, padding: '8px 12px', fontSize: 13 }}
+                      value={appFilter}
+                      onChange={(e) => setAppFilter(e.target.value)}
+                      aria-label="Filtrer par application"
+                    >
+                      <option value="all">Toutes les apps</option>
+                      {ecosystemApps.map((a) => (
+                        <option key={a.slug} value={a.slug}>
+                          {a.name}
+                        </option>
+                      ))}
+                      <option value="system">Système</option>
+                    </select>
+                  </div>
+
+                  <div className="notif-filter-scroll">
                     {(
                       [
-                        { id: 'all', label: 'Toutes' },
-                        { id: 'unread', label: 'Non lues' },
-                        { id: 'login', label: 'Connexions' },
-                        { id: 'change', label: 'Changements' },
-                        { id: 'report', label: 'Rapports' },
-                        { id: 'alert', label: 'Alertes' },
+                        { id: 'all', label: 'Toutes', count: filterCounts.all },
+                        { id: 'unread', label: 'Non lues', count: filterCounts.unread },
+                        { id: 'login', label: 'Connexions', count: filterCounts.login },
+                        { id: 'change', label: 'Changements', count: filterCounts.change },
+                        { id: 'report', label: 'Rapports', count: filterCounts.report },
+                        { id: 'alert', label: 'Alertes', count: filterCounts.alert },
                       ] as const
                     ).map((f) => (
                       <button
                         key={f.id}
                         type="button"
-                        className={`btn btn-sm ${filter === f.id ? 'btn-primary' : 'btn-secondary'}`}
+                        className={`filter-chip ${filter === f.id ? 'active' : ''}`}
                         onClick={() => setFilter(f.id)}
                       >
-                        {f.label}
+                        <span>{f.label}</span>
+                        <span className="filter-chip-count">{f.count}</span>
                       </button>
                     ))}
                   </div>
-
-                  <select
-                    className="select"
-                    style={{ width: 'auto', minWidth: 180, padding: '7px 11px', fontSize: 13 }}
-                    value={appFilter}
-                    onChange={(e) => setAppFilter(e.target.value)}
-                    aria-label="Filtrer par application"
-                  >
-                    <option value="all">Toutes les apps</option>
-                    {ecosystemApps.map((a) => (
-                      <option key={a.slug} value={a.slug}>
-                        {a.name}
-                      </option>
-                    ))}
-                    <option value="system">Système</option>
-                  </select>
                 </div>
 
                 {filteredNotifications.length === 0 ? (
@@ -1592,78 +1815,101 @@ export default function App() {
                   </div>
                 ) : (
                   <div className="notif-list">
-                    {filteredNotifications.map((n) => {
-                      const ev = getEventMeta(n.event_type, n.priority);
-                      return (
-                        <div
-                          key={n.id}
-                          className={`notif-item ${!n.read_at ? 'unread' : ''} ${
-                            n.priority === 'urgent' || n.event_type === 'alert' ? 'urgent' : ''
-                          }`}
-                        >
-                          <div className="notif-top">
-                            <div style={{ display: 'flex', flexDirection: 'column', gap: 5 }}>
-                              <div className="btn-row" style={{ gap: 6 }}>
-                                <span className={`event-badge ${ev.cls}`}>
-                                  {ev.icon} {ev.label}
-                                </span>
-                                <span className="pill muted" style={{ fontSize: 11 }}>
-                                  {n.source || n.app_slug || 'Système'}
-                                </span>
-                              </div>
-                              <h3 className="notif-title">{n.title}</h3>
-                            </div>
-                            <div className="btn-row" style={{ gap: 6 }}>
-                              {n.read_at ? (
-                                <span className="pill accent">Lue</span>
-                              ) : n.delivered_at ? (
-                                <span className="pill success">
-                                  <CheckCheck size={13} /> Reçue
-                                </span>
-                              ) : (
-                                <span className="pill muted">En attente</span>
-                              )}
-                            </div>
-                          </div>
+                    {groupedInboxNotifs.map((group) => (
+                      <React.Fragment key={group.label}>
+                        <div className="notif-group-header">{group.label}</div>
+                        {group.items.map((n) => {
+                          const ev = getEventMeta(n.event_type, n.priority);
+                          const isUrgent = n.priority === 'urgent' || n.event_type === 'alert';
+                          return (
+                            <SwipeableNotifCard
+                              key={n.id}
+                              className={`${!n.read_at ? 'is-unread' : ''} ${isUrgent ? 'is-urgent' : ''}`}
+                              onDelete={() => handleDelete(n.id)}
+                            >
+                              {(triggerDelete) => (
+                                <>
+                                  <div className={`ncard-avatar ${ev.cls}`}>
+                                    {ev.icon}
+                                    {!n.read_at && <span className="ncard-unread-dot" />}
+                                  </div>
+                                  <div className="ncard-main">
+                                    <div className="ncard-head">
+                                      <h3 className="ncard-title">{n.title}</h3>
+                                      <span
+                                        className="ncard-time"
+                                        title={formatDateTime(n.created_at)}
+                                      >
+                                        {formatRelative(n.created_at)}
+                                      </span>
+                                    </div>
 
-                          <p className="notif-body">{n.body}</p>
+                                    <p className="ncard-body">{n.body}</p>
 
-                          <div className="notif-meta">
-                            <span>
-                              #{n.id} · {formatDateTime(n.created_at)}
-                            </span>
-                            <div className="btn-row" style={{ gap: 6 }}>
-                              {n.url && (
-                                <button
-                                  type="button"
-                                  className="btn btn-secondary btn-sm"
-                                  onClick={() => openExternalApp(n.url!)}
-                                >
-                                  <ExternalLink size={13} /> Ouvrir
-                                </button>
+                                    <div className="ncard-foot">
+                                      <div className="ncard-tags">
+                                        <span className={`event-badge ${ev.cls}`}>
+                                          {ev.label}
+                                        </span>
+                                        <span className="ncard-tag">
+                                          {n.source || n.app_slug || 'Système'}
+                                        </span>
+                                        {n.read_at ? (
+                                          <span className="ncard-tag">Lue</span>
+                                        ) : n.delivered_at ? (
+                                          <span
+                                            className="pill success"
+                                            style={{ fontSize: 10.5, padding: '2px 7px' }}
+                                          >
+                                            <CheckCheck size={11} /> Reçue
+                                          </span>
+                                        ) : (
+                                          <span className="ncard-tag">En attente</span>
+                                        )}
+                                      </div>
+
+                                      <div className="ncard-actions">
+                                        {n.url && (
+                                          <button
+                                            type="button"
+                                            className="ncard-icon-btn"
+                                            onClick={() => openExternalApp(n.url!)}
+                                            title="Ouvrir l’application"
+                                            aria-label="Ouvrir l’application"
+                                          >
+                                            <ExternalLink size={14} />
+                                          </button>
+                                        )}
+                                        {!n.read_at && (
+                                          <button
+                                            type="button"
+                                            className="ncard-icon-btn"
+                                            onClick={() => handleMarkRead(n.id)}
+                                            title="Marquer comme lue"
+                                            aria-label="Marquer comme lue"
+                                          >
+                                            <Check size={14} />
+                                          </button>
+                                        )}
+                                        <button
+                                          type="button"
+                                          className="ncard-icon-btn danger"
+                                          onClick={triggerDelete}
+                                          title="Supprimer"
+                                          aria-label="Supprimer la notification"
+                                        >
+                                          <Trash2 size={14} />
+                                        </button>
+                                      </div>
+                                    </div>
+                                  </div>
+                                </>
                               )}
-                              {!n.read_at && (
-                                <button
-                                  type="button"
-                                  className="btn btn-secondary btn-sm"
-                                  onClick={() => handleMarkRead(n.id)}
-                                >
-                                  <Check size={13} /> Marquer lu
-                                </button>
-                              )}
-                              <button
-                                type="button"
-                                className="btn btn-danger btn-sm"
-                                onClick={() => handleDelete(n.id)}
-                                title="Supprimer"
-                              >
-                                <Trash2 size={13} />
-                              </button>
-                            </div>
-                          </div>
-                        </div>
-                      );
-                    })}
+                            </SwipeableNotifCard>
+                          );
+                        })}
+                      </React.Fragment>
+                    ))}
                   </div>
                 )}
               </section>
@@ -1680,8 +1926,8 @@ export default function App() {
                     Notifs téléphone ({deviceTotal})
                   </h2>
                   <p className="card-subtitle">
-                    Notifications capturées depuis Android via MacroDroid / Tasker, triées par
-                    priorité IA (rouge = critique, orange = haute, bleu = normale, gris = faible).
+                    Notifications capturées depuis Android, triées par priorité IA.
+                    <span className="swipe-hint-mobile"> Glissez à gauche pour supprimer.</span>
                   </p>
                 </div>
                 {deviceTotal > 0 && (
@@ -1695,8 +1941,49 @@ export default function App() {
                 )}
               </div>
 
-              <div className="filter-bar">
-                <div className="filter-chips">
+              <div className="notif-toolbar">
+                <div className="notif-search-row">
+                  <div className="notif-search-box">
+                    <Search size={15} className="notif-search-icon" />
+                    <input
+                      type="search"
+                      className="notif-search-input"
+                      placeholder="Rechercher une app, un titre ou un résumé IA…"
+                      value={deviceSearch}
+                      onChange={(e) => setDeviceSearch(e.target.value)}
+                    />
+                    {deviceSearch && (
+                      <button
+                        type="button"
+                        className="notif-search-clear"
+                        onClick={() => setDeviceSearch('')}
+                        aria-label="Effacer la recherche"
+                      >
+                        <X size={13} />
+                      </button>
+                    )}
+                  </div>
+
+                  <select
+                    className="select"
+                    style={{ width: 'auto', minWidth: 190, padding: '8px 12px', fontSize: 13 }}
+                    value={devicePkgFilter}
+                    onChange={(e) => {
+                      const pkg = e.target.value;
+                      setDevicePkgFilter(pkg);
+                      refreshDeviceNotifs(pkg, devicePrioFilter);
+                    }}
+                  >
+                    <option value="all">Toutes les apps ({deviceTotal})</option>
+                    {devicePackages.map((p) => (
+                      <option key={p.package_name} value={p.package_name}>
+                        {p.app_name || p.package_name} ({p.count})
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                <div className="notif-filter-scroll">
                   {(
                     [
                       { id: 'all', label: 'Toutes' },
@@ -1709,7 +1996,7 @@ export default function App() {
                     <button
                       key={p.id}
                       type="button"
-                      className={`btn btn-sm ${devicePrioFilter === p.id ? 'btn-primary' : 'btn-secondary'}`}
+                      className={`filter-chip ${devicePrioFilter === p.id ? 'active' : ''}`}
                       onClick={() => {
                         setDevicePrioFilter(p.id);
                         refreshDeviceNotifs(devicePkgFilter, p.id);
@@ -1719,27 +2006,9 @@ export default function App() {
                     </button>
                   ))}
                 </div>
-
-                <select
-                  className="select"
-                  style={{ width: 'auto', minWidth: 200, padding: '7px 11px', fontSize: 13 }}
-                  value={devicePkgFilter}
-                  onChange={(e) => {
-                    const pkg = e.target.value;
-                    setDevicePkgFilter(pkg);
-                    refreshDeviceNotifs(pkg, devicePrioFilter);
-                  }}
-                >
-                  <option value="all">Toutes les apps ({deviceTotal})</option>
-                  {devicePackages.map((p) => (
-                    <option key={p.package_name} value={p.package_name}>
-                      {p.app_name || p.package_name} ({p.count})
-                    </option>
-                  ))}
-                </select>
               </div>
 
-              {deviceNotifs.length === 0 ? (
+              {filteredDeviceNotifs.length === 0 ? (
                 <div className="empty-state">
                   <Smartphone size={32} style={{ opacity: 0.45 }} />
                   <div style={{ fontWeight: 700, color: 'var(--text)' }}>
@@ -1752,89 +2021,116 @@ export default function App() {
                 </div>
               ) : (
                 <div className="notif-list">
-                  {deviceNotifs.map((d) => {
-                    const prio = d.ai_priority || 'normal';
-                    const prioLabel =
-                      prio === 'critical'
-                        ? 'Critique'
-                        : prio === 'high'
-                          ? 'Haute'
-                          : prio === 'low'
-                            ? 'Faible'
-                            : 'Normale';
-                    return (
-                      <div key={d.id} className={`notif-item prio-${prio}`}>
-                        <div className="notif-top">
-                          <div style={{ display: 'flex', flexDirection: 'column', gap: 5 }}>
-                            <div className="btn-row" style={{ gap: 6 }}>
-                              <span className={`prio-badge ${prio}`}>{prioLabel}</span>
-                              <span className="pill accent" style={{ fontSize: 11 }}>
-                                {d.app_name || d.package_name}
-                              </span>
-                              {d.ai_category && (
-                                <span className="pill muted" style={{ fontSize: 11 }}>
-                                  {d.ai_category}
-                                </span>
-                              )}
-                              {d.ai_should_push && (
-                                <span className="pill danger" style={{ fontSize: 10.5 }}>
-                                  Push envoyé
-                                </span>
-                              )}
-                            </div>
-                            <h3 className="notif-title">{d.title || d.app_name}</h3>
-                          </div>
-                          <div className="btn-row" style={{ gap: 6 }}>
-                            <button
-                              type="button"
-                              className="btn btn-secondary btn-sm"
-                              disabled={analyzingId === d.id}
-                              onClick={() => handleAnalyzeDeviceNotif(d.id)}
-                              title="Analyser l’importance avec le LLM"
-                            >
-                              <Sparkles size={13} />
-                              {analyzingId === d.id ? 'IA…' : 'IA'}
-                            </button>
-                            <button
-                              type="button"
-                              className="btn btn-danger btn-sm"
-                              onClick={() => handleDeleteDeviceNotif(d.id)}
-                              title="Supprimer"
-                            >
-                              <Trash2 size={13} />
-                            </button>
-                          </div>
-                        </div>
-                        {(d.big_text || d.body) && (
-                          <p className="notif-body">{d.big_text || d.body}</p>
-                        )}
-                        {d.sub_text && (
-                          <div style={{ fontSize: 12, color: 'var(--text-muted)' }}>
-                            {d.sub_text}
-                          </div>
-                        )}
-                        {(d.ai_summary || d.ai_reason) && (
-                          <div className="ai-box">
-                            {d.ai_summary && (
-                              <div>
-                                <strong>🤖 IA :</strong> {d.ai_summary}
-                              </div>
+                  {groupedDeviceNotifs.map((group) => (
+                    <React.Fragment key={group.label}>
+                      <div className="notif-group-header">{group.label}</div>
+                      {group.items.map((d) => {
+                        const prio = d.ai_priority || 'normal';
+                        const prioLabel =
+                          prio === 'critical'
+                            ? 'Critique'
+                            : prio === 'high'
+                              ? 'Haute'
+                              : prio === 'low'
+                                ? 'Faible'
+                                : 'Normale';
+                        return (
+                          <SwipeableNotifCard
+                            key={d.id}
+                            className={`prio-${prio}`}
+                            onDelete={() => handleDeleteDeviceNotif(d.id)}
+                          >
+                            {(triggerDelete) => (
+                              <>
+                                <div className={`ncard-avatar ${prio}`}>
+                                  {prio === 'critical' || prio === 'high' ? (
+                                    <AlertTriangle size={17} />
+                                  ) : (
+                                    <Smartphone size={17} />
+                                  )}
+                                </div>
+                                <div className="ncard-main">
+                                  <div className="ncard-head">
+                                    <h3 className="ncard-title">{d.title || d.app_name}</h3>
+                                    <span
+                                      className="ncard-time"
+                                      title={formatDateTime(d.posted_at)}
+                                    >
+                                      {formatRelative(d.posted_at)}
+                                    </span>
+                                  </div>
+
+                                  {(d.big_text || d.body) && (
+                                    <p className="ncard-body">{d.big_text || d.body}</p>
+                                  )}
+                                  {d.sub_text && (
+                                    <div style={{ fontSize: 12, color: 'var(--text-muted)' }}>
+                                      {d.sub_text}
+                                    </div>
+                                  )}
+                                  {(d.ai_summary || d.ai_reason) && (
+                                    <div className="ai-box" style={{ marginTop: 2 }}>
+                                      {d.ai_summary && (
+                                        <div>
+                                          <strong>IA :</strong> {d.ai_summary}
+                                        </div>
+                                      )}
+                                      {d.ai_reason && (
+                                        <div style={{ color: 'var(--text-secondary)' }}>
+                                          <strong>Raison :</strong> {d.ai_reason}
+                                        </div>
+                                      )}
+                                    </div>
+                                  )}
+
+                                  <div className="ncard-foot">
+                                    <div className="ncard-tags">
+                                      <span className={`prio-badge ${prio}`}>{prioLabel}</span>
+                                      <span className="ncard-tag">
+                                        {d.app_name || d.package_name}
+                                      </span>
+                                      {d.ai_category && (
+                                        <span className="ncard-tag">{d.ai_category}</span>
+                                      )}
+                                      {d.ai_should_push && (
+                                        <span
+                                          className="pill danger"
+                                          style={{ fontSize: 10.5, padding: '2px 7px' }}
+                                        >
+                                          Push envoyé
+                                        </span>
+                                      )}
+                                    </div>
+                                    <div className="ncard-actions">
+                                      <button
+                                        type="button"
+                                        className="ncard-icon-btn"
+                                        disabled={analyzingId === d.id}
+                                        onClick={() => handleAnalyzeDeviceNotif(d.id)}
+                                        title="Analyser l’importance avec le LLM"
+                                        aria-label="Analyser avec l’IA"
+                                      >
+                                        <Sparkles size={14} />
+                                      </button>
+                                      <button
+                                        type="button"
+                                        className="ncard-icon-btn danger"
+                                        onClick={triggerDelete}
+                                        title="Supprimer"
+                                        aria-label="Supprimer la notification"
+                                      >
+                                        <Trash2 size={14} />
+                                      </button>
+                                    </div>
+                                  </div>
+                                </div>
+                              </>
                             )}
-                            {d.ai_reason && (
-                              <div style={{ color: 'var(--text-secondary)' }}>
-                                <strong>Raison :</strong> {d.ai_reason}
-                              </div>
-                            )}
-                          </div>
-                        )}
-                        <div className="notif-meta">
-                          <span>
-                            {d.package_name} · {d.device_name} · {formatDateTime(d.posted_at)}
-                          </span>
-                        </div>
-                      </div>
-                    );
-                  })}
+                          </SwipeableNotifCard>
+                        );
+                      })}
+                    </React.Fragment>
+                  ))}
 
                   {deviceHasMore && (
                     <div style={{ textAlign: 'center', paddingTop: 8 }}>

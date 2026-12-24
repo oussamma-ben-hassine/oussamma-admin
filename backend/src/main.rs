@@ -296,6 +296,7 @@ async fn main() {
         .route("/push/heartbeat", post(push::heartbeat_handler))
         .route("/push/stats", get(push::push_stats_handler))
         .route("/push/read-all", post(push::mark_all_read_handler))
+        .route("/push/clear-read", delete(push::clear_read_notifications_handler))
         .route("/push/{id}/delivered", post(push::ack_delivered_handler))
         .route("/push/{id}/read", post(push::mark_read_handler))
         .route("/push/{id}", delete(push::delete_notification_handler))
