@@ -1,6 +1,6 @@
 use axum::{
     extract::{Path, Query, State},
-    http::StatusCode,
+    http::{HeaderMap, StatusCode},
     Json,
 };
 use chrono::Utc;
@@ -9,9 +9,10 @@ use serde::Deserialize;
 use serde_json::json;
 
 use crate::{
-    auth::{api_error, db_err, ApiResult, SuperAdminAuth},
+    auth::{api_error, db_err, verify_bearer_superadmin, ApiResult, SuperAdminAuth},
     db::AppState,
     models::DeviceNotification,
+    push::check_api_key,
 };
 
 #[derive(Debug, Deserialize)]
@@ -48,12 +49,18 @@ fn map_row(r: &rusqlite::Row) -> rusqlite::Result<DeviceNotification> {
     })
 }
 
-/// Receives a captured Android notification from the Super-Admin APK.
+/// Receives a captured Android notification (via Super-Admin JWT or X-API-Key from MacroDroid/Tasker).
 pub async fn ingest_device_notif_handler(
     State(state): State<AppState>,
-    _auth: SuperAdminAuth,
+    headers: HeaderMap,
     Json(input): Json<IngestDeviceNotifInput>,
 ) -> ApiResult<serde_json::Value> {
+    if !verify_bearer_superadmin(&state, &headers) && !check_api_key(&state, &headers) {
+        return Err(api_error(
+            StatusCode::UNAUTHORIZED,
+            "Authentification Super-Admin (JWT ou X-API-Key) requise.",
+        ));
+    }
     let package_name = input.package_name.trim().chars().take(160).collect::<String>();
     if package_name.is_empty() {
         return Err(api_error(StatusCode::BAD_REQUEST, "package_name requis."));

@@ -1648,80 +1648,35 @@ export default function App() {
             <>
               {native && (
                 <>
-                  {/* Capture Android device notifications card (APK only) */}
+                  {/* Play-Protect-safe capture relay instructions (MacroDroid / Tasker) */}
                   <section className="card">
                     <div className="card-header">
                       <div>
                         <h2 className="card-title">
                           <Radar size={19} style={{ color: 'var(--accent)' }} />
-                          Capture des notifications de l’appareil
+                          Capture des notifications (via MacroDroid / Tasker)
                         </h2>
                         <p className="card-subtitle">
-                          Enregistre les notifications reçues sur votre téléphone vers{' '}
-                          <strong>admin.oussamma.tn</strong> (consultables sur le Web).
+                          La permission native a été retirée de l’APK pour éviter le blocage
+                          Google Play Protect. Utilisez MacroDroid/Tasker (Play Store) pour relayer
+                          vos notifications vers <strong>admin.oussamma.tn</strong>.
                         </p>
                       </div>
-                      <span
-                        className={`pill ${
-                          captureStatus.granted && captureStatus.enabled
-                            ? 'success'
-                            : captureStatus.granted
-                              ? 'warning'
-                              : 'danger'
-                        }`}
-                      >
-                        <span className="dot" />
-                        {captureStatus.granted && captureStatus.enabled
-                          ? 'Active'
-                          : captureStatus.granted
-                            ? 'En pause'
-                            : 'Permission requise'}
-                      </span>
+                      <span className="pill success">Sans blocage Play Protect</span>
                     </div>
 
-                    <div className="btn-row" style={{ marginBottom: 14 }}>
-                      <span className={`pill ${captureStatus.granted ? 'success' : 'danger'}`}>
-                        Accès Android : {captureStatus.granted ? 'Autorisé' : 'Non autorisé'}
-                      </span>
-                      <span className={`pill ${captureStatus.enabled ? 'success' : 'muted'}`}>
-                        Synchronisation Web : {captureStatus.enabled ? 'Activée' : 'Désactivée'}
-                      </span>
-                    </div>
-
-                    <div className="btn-row">
-                      <button
-                        type="button"
-                        className="btn btn-secondary"
-                        onClick={async () => {
-                          await openNotificationListenerSettings();
-                          setTimeout(refreshNativeStatus, 2000);
-                        }}
-                      >
-                        <Settings size={16} />
-                        {captureStatus.granted
-                          ? 'Paramètres d’accès'
-                          : 'Autoriser l’accès aux notifications'}
-                      </button>
-
-                      <button
-                        type="button"
-                        className={captureStatus.enabled ? 'btn btn-danger' : 'btn btn-primary'}
-                        onClick={async () => {
-                          const next = !captureStatus.enabled;
-                          const st = await setCaptureEnabled(next);
-                          setCaptureStatus(st);
-                          showToast(
-                            next
-                              ? st.granted
-                                ? 'Capture activée : les notifs sont envoyées vers le Web'
-                                : 'Capture activée — autorisez maintenant l’accès Android'
-                              : 'Capture désactivée',
-                          );
-                        }}
-                      >
-                        <Radar size={16} />
-                        {captureStatus.enabled ? 'Désactiver la capture' : 'Activer la capture'}
-                      </button>
+                    <div className="code-block">
+                      {`POST ${getAbsoluteBaseUrl()}/api/device-notifications
+Header: X-API-Key: <VOTRE_CLE_API>
+Header: Content-Type: application/json
+Body:
+{
+  "device_name": "Mon Android",
+  "package_name": "{not_app_package}",
+  "app_name": "{not_app_name}",
+  "title": "{not_title}",
+  "body": "{not_text}"
+}`}
                     </div>
                   </section>
 

@@ -62,7 +62,7 @@ fn normalize_app_slug(raw: Option<&str>, source: &str) -> String {
     "system".to_string()
 }
 
-fn check_api_key(state: &AppState, headers: &HeaderMap) -> bool {
+pub(crate) fn check_api_key(state: &AppState, headers: &HeaderMap) -> bool {
     let provided = headers
         .get("x-api-key")
         .and_then(|v| v.to_str().ok())
