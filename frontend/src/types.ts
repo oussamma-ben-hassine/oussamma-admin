@@ -149,6 +149,15 @@ export interface StoredRecap {
   summary: string;
 }
 
+export interface ChatMessageItem {
+  id: number;
+  role: 'user' | 'assistant';
+  content: string;
+  provider: string;
+  model: string;
+  created_at: string;
+}
+
 export interface SsoProviderAdmin {
   id: number;
   slug: string;

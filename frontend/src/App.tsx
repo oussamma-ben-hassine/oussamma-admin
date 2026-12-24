@@ -22,6 +22,7 @@ import {
   LogOut,
   Mail,
   Menu,
+  MessageSquare,
   Moon,
   Pill,
   Radar,
@@ -78,8 +79,9 @@ import {
   StoredRecap,
   User,
 } from './types';
+import { ChatView } from './components/ChatView';
 
-type TabKey = 'home' | 'inbox' | 'device' | 'recap' | 'app';
+type TabKey = 'home' | 'inbox' | 'device' | 'recap' | 'chat' | 'app';
 type FilterKey = 'all' | 'unread' | 'login' | 'change' | 'report' | 'alert';
 
 const DEFAULT_APPS: EcosystemApp[] = [
@@ -1124,7 +1126,9 @@ export default function App() {
           ? 'Notifs téléphone'
           : tab === 'recap'
             ? 'Récap IA'
-            : 'Android, Écosystème & API';
+            : tab === 'chat'
+              ? 'Oussama IA'
+              : 'Android, Écosystème & API';
 
   return (
     <div className="v2-layout">
@@ -1230,6 +1234,19 @@ export default function App() {
             <span className="menu-item-left">
               <Sparkles size={17} />
               <span className="menu-item-title">Récap IA</span>
+            </span>
+          </button>
+
+          <button
+            className={`menu-item ${tab === 'chat' ? 'active' : ''}`}
+            onClick={() => {
+              setTab('chat');
+              setMenuOpen(false);
+            }}
+          >
+            <span className="menu-item-left">
+              <MessageSquare size={17} />
+              <span className="menu-item-title">Oussama IA</span>
             </span>
           </button>
 
@@ -1834,6 +1851,14 @@ export default function App() {
                 </div>
               )}
             </section>
+          )}
+
+          {/* ======================== OUSSAMA IA CHATBOT ======================== */}
+          {tab === 'chat' && (
+            <ChatView
+              onOpenSettings={() => setTab('app')}
+              showToast={showToast}
+            />
           )}
 
           {/* ======================== RÉCAP IA & TEST LLM ======================== */}

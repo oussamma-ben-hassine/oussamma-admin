@@ -1,4 +1,5 @@
 mod auth;
+mod chat;
 mod crypto;
 mod db;
 mod device_notifs;
@@ -330,6 +331,13 @@ async fn main() {
         .route(
             "/admin/ai/recap/config",
             put(recap::update_recap_config_handler),
+        )
+        // Personal Super-Admin AI Chatbot (Oussama IA)
+        .route(
+            "/chat",
+            get(chat::list_chat_handler)
+                .post(chat::send_chat_handler)
+                .delete(chat::clear_chat_handler),
         )
         // APK Download
         .route("/download/apk-info", get(apk_info_handler))

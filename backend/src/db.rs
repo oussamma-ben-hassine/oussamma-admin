@@ -162,6 +162,16 @@ pub fn init_db(db_path: &str, oussamma_base_url: &str) -> Result<Connection, Str
 
         CREATE INDEX IF NOT EXISTS idx_device_notifs_id ON device_notifications(id DESC);
         CREATE UNIQUE INDEX IF NOT EXISTS idx_device_notifs_dedup ON device_notifications(device_id, notif_key) WHERE notif_key != '';
+
+        CREATE TABLE IF NOT EXISTS chat_messages (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            role TEXT NOT NULL, -- 'user' | 'assistant'
+            content TEXT NOT NULL,
+            provider TEXT NOT NULL DEFAULT '',
+            model TEXT NOT NULL DEFAULT '',
+            created_at TEXT NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_chat_messages_id ON chat_messages(id ASC);
         ",
     )
     .map_err(|e| format!("schema init failed: {e}"))?;
