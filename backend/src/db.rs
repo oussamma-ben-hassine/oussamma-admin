@@ -7,9 +7,12 @@ use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
 use chrono::Utc;
 use rand_core::{OsRng, RngCore};
 use rusqlite::{params, Connection, OptionalExtension};
-use tokio::sync::broadcast;
+use tokio::sync::{broadcast, RwLock};
 
-use crate::models::{DevicePresence, PushNotification, RealtimeEvent, SsoProvider, User};
+use crate::models::{
+    AiConfig, DesignConfig, DevicePresence, PushNotification, RealtimeEvent, SsoProvider,
+    SyncedEcosystemConfig, User,
+};
 
 #[derive(Clone)]
 pub struct AppState {
@@ -21,7 +24,19 @@ pub struct AppState {
     pub allow_dev_sandbox: bool,
     pub apk_dir: PathBuf,
     pub http_client: reqwest::Client,
+    pub cached_sync: Arc<RwLock<(SyncedEcosystemConfig, i64)>>,
     pub events_tx: broadcast::Sender<RealtimeEvent>,
+}
+
+pub fn default_synced_config(superadmin_email: &str) -> SyncedEcosystemConfig {
+    SyncedEcosystemConfig {
+        connected: false,
+        source: "Configuration locale par défaut".to_string(),
+        synced_at: None,
+        superadmin_email: superadmin_email.to_string(),
+        design: DesignConfig::default(),
+        ai_config: AiConfig::default(),
+    }
 }
 
 impl AppState {
@@ -132,15 +147,31 @@ pub fn init_db(db_path: &str, oussamma_base_url: &str) -> Result<Connection, Str
          VALUES ('oussamma', 'oussamma.tn (Super-Admin SSO)', ?1, ?2, ?3, ?4, ?5, ?6, 'openid profile email roles', 1, ?7)",
         params![
             base,
-            format!("{base}/api/oidc/authorize"),
-            format!("{base}/api/oidc/token"),
-            format!("{base}/api/oidc/userinfo"),
+            format!("{base}/oauth/authorize"),
+            format!("{base}/oauth/token"),
+            format!("{base}/oauth/userinfo"),
             env_cid.trim(),
             env_csec.trim(),
             now,
         ],
     )
     .map_err(|e| format!("seed sso failed: {e}"))?;
+
+    // Auto-migrate existing rows that used the wrong /api/oidc/* paths to the real /oauth/* endpoints
+    let _ = conn.execute(
+        "UPDATE sso_providers
+         SET authorize_url = ?1, token_url = ?2, userinfo_url = ?3
+         WHERE slug = 'oussamma' AND (
+            authorize_url LIKE '%/api/oidc/%' OR authorize_url = '' OR
+            token_url LIKE '%/api/oidc/%' OR token_url = '' OR
+            userinfo_url LIKE '%/api/oidc/%' OR userinfo_url = ''
+         )",
+        params![
+            format!("{base}/oauth/authorize"),
+            format!("{base}/oauth/token"),
+            format!("{base}/oauth/userinfo"),
+        ],
+    );
 
     if !env_cid.trim().is_empty() && !env_csec.trim().is_empty() {
         let _ = conn.execute(

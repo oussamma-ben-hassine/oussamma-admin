@@ -1,7 +1,10 @@
 mod auth;
+mod crypto;
 mod db;
+mod llm;
 mod models;
 mod push;
+mod sync;
 
 use std::{
     net::SocketAddr,
@@ -14,12 +17,12 @@ use axum::{
     extract::State,
     http::{header, Method, StatusCode},
     response::{IntoResponse, Response},
-    routing::{delete, get, post},
+    routing::{delete, get, post, put},
     Json, Router,
 };
 use serde_json::json;
 use sha2::{Digest, Sha256};
-use tokio::sync::broadcast;
+use tokio::sync::{broadcast, RwLock};
 use tower_http::{
     compression::CompressionLayer,
     cors::{Any, CorsLayer},
@@ -29,7 +32,7 @@ use tower_http::{
 
 use crate::{
     auth::{api_error, list_public_sso_providers, ApiResult},
-    db::{init_db, AppState},
+    db::{default_synced_config, init_db, AppState},
 };
 
 const APK_FILENAME: &str = "oussamma-admin.apk";
@@ -73,6 +76,7 @@ fn read_apk_metadata(apk_dir: &PathBuf) -> serde_json::Value {
 }
 
 async fn bootstrap_handler(State(state): State<AppState>) -> Json<serde_json::Value> {
+    let eco = sync::resolve_ecosystem_config(&state, false).await;
     Json(json!({
         "service": "admin.oussamma.tn",
         "app_name": "Oussamma Admin — Tour de Contrôle",
@@ -81,6 +85,10 @@ async fn bootstrap_handler(State(state): State<AppState>) -> Json<serde_json::Va
         "oussamma_base_url": state.oussamma_base_url,
         "superadmin_only": true,
         "allow_dev_sandbox": state.allow_dev_sandbox,
+        "design": eco.design,
+        "ai_ready": eco.ai_config.enabled,
+        "ai_provider": if eco.ai_config.enabled { eco.ai_config.provider } else { String::new() },
+        "ai_model": if eco.ai_config.enabled { eco.ai_config.model } else { String::new() },
         "sso_providers": list_public_sso_providers(&state),
         "apk": read_apk_metadata(&state.apk_dir),
     }))
@@ -175,12 +183,21 @@ async fn main() {
         jwt_secret,
         public_base_url,
         oussamma_base_url,
-        superadmin_email,
+        superadmin_email: superadmin_email.clone(),
         allow_dev_sandbox,
         apk_dir,
         http_client,
+        cached_sync: Arc::new(RwLock::new((default_synced_config(&superadmin_email), 0))),
         events_tx,
     };
+
+    // Initial background ecosystem sync (Theme + AI config from oussamma.tn)
+    {
+        let s = state.clone();
+        tokio::spawn(async move {
+            let _ = sync::resolve_ecosystem_config(&s, true).await;
+        });
+    }
 
     let api = Router::new()
         .route("/health", get(health_handler))
@@ -205,13 +222,16 @@ async fn main() {
         .route("/push/{id}/delivered", post(push::ack_delivered_handler))
         .route("/push/{id}/read", post(push::mark_read_handler))
         .route("/push/{id}", delete(push::delete_notification_handler))
-        // Admin API Key & SSO
+        // Admin API Key & Ecosystem Sync (SSO + Theme + AI)
         .route("/admin/api-key", get(push::get_api_key_handler))
         .route("/admin/api-key/rotate", post(push::rotate_api_key_handler))
         .route(
             "/admin/sso",
-            get(push::get_sso_admin_handler).post(push::upsert_sso_handler),
+            get(sync::get_sso_admin_handler).post(sync::upsert_sso_handler),
         )
+        .route("/admin/sync-client", put(sync::update_sync_client_handler))
+        .route("/admin/ecosystem-sync", post(sync::force_sync_handler))
+        .route("/admin/ai/test", post(sync::test_ai_config_handler))
         // APK Download
         .route("/download/apk-info", get(apk_info_handler))
         .route("/download/apk", get(download_apk_handler));

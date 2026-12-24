@@ -19,6 +19,7 @@ import {
   Settings,
   Shield,
   Smartphone,
+  Sparkles,
   Sun,
   Trash2,
   Zap,
@@ -47,11 +48,24 @@ import {
 } from './native';
 import {
   BootstrapResponse,
+  DesignConfig,
+  EcosystemSyncInfo,
   PushNotificationItem,
   PushStatsResponse,
   SsoProviderAdmin,
   User,
 } from './types';
+
+function applyEcosystemTheme(design?: DesignConfig | null) {
+  if (!design) return;
+  const t = design.active_theme || 'obsidian-brass';
+  document.documentElement.setAttribute('data-theme', t);
+  if (design.custom_accent && /^#[0-9a-fA-F]{6}$/.test(design.custom_accent)) {
+    document.documentElement.style.setProperty('--accent', design.custom_accent);
+  } else {
+    document.documentElement.style.removeProperty('--accent');
+  }
+}
 
 type TabKey = 'control' | 'inbox' | 'app';
 
@@ -96,9 +110,7 @@ export default function App() {
   const [user, setUser] = useState<User | null>(null);
   const [authReady, setAuthReady] = useState(false);
   const [tab, setTab] = useState<TabKey>('control');
-  const [theme, setTheme] = useState<'dark' | 'light'>(() =>
-    localStorage.getItem('oussamma_admin_theme') === 'light' ? 'light' : 'dark',
-  );
+  const [theme, setTheme] = useState<'dark' | 'light' | null>(null);
 
   // Login state
   const [email, setEmail] = useState('oussama@oussamma.tn');
@@ -124,13 +136,19 @@ export default function App() {
   // Native Android status
   const [nativeStatus, setNativeStatus] = useState<NativeServiceStatus | null>(null);
 
-  // API Key & SSO Admin
+  // API Key, SSO & Ecosystem Sync (Theme + AI)
   const [apiKeyInfo, setApiKeyInfo] = useState<{ api_key: string; endpoint: string } | null>(null);
   const [showApiKey, setShowApiKey] = useState(false);
   const [ssoProviders, setSsoProviders] = useState<SsoProviderAdmin[]>([]);
   const [ssoClientId, setSsoClientId] = useState('');
   const [ssoClientSecret, setSsoClientSecret] = useState('');
   const [savingSso, setSavingSso] = useState(false);
+  const [ecosystem, setEcosystem] = useState<EcosystemSyncInfo | null>(null);
+  const [syncClientId, setSyncClientId] = useState('');
+  const [syncClientSecret, setSyncClientSecret] = useState('');
+  const [syncSecretConfigured, setSyncSecretConfigured] = useState(false);
+  const [syncBusy, setSyncBusy] = useState(false);
+  const [aiTestReply, setAiTestReply] = useState('');
 
   // Toast
   const [toast, setToast] = useState('');
@@ -142,18 +160,25 @@ export default function App() {
   }, []);
 
   useEffect(() => {
-    document.documentElement.setAttribute('data-theme', theme);
-    localStorage.setItem('oussamma_admin_theme', theme);
-  }, [theme]);
+    if (theme) {
+      document.documentElement.setAttribute('data-theme', theme);
+      document.documentElement.style.removeProperty('--accent');
+    } else if (bootstrap?.design) {
+      applyEcosystemTheme(bootstrap.design);
+    }
+  }, [theme, bootstrap]);
 
   const loadBootstrap = useCallback(async () => {
     try {
       const b = await apiFetch<BootstrapResponse>('/api/bootstrap');
       setBootstrap(b);
+      if (b.design && !theme) {
+        applyEcosystemTheme(b.design);
+      }
     } catch {
       // ignore if offline
     }
-  }, []);
+  }, [theme]);
 
   const loadSession = useCallback(async () => {
     await loadBootstrap();
@@ -220,10 +245,23 @@ export default function App() {
     try {
       const [keyRes, ssoRes] = await Promise.all([
         apiFetch<{ api_key: string; endpoint: string }>('/api/admin/api-key'),
-        apiFetch<{ providers: SsoProviderAdmin[] }>('/api/admin/sso'),
+        apiFetch<{
+          providers: SsoProviderAdmin[];
+          sync_client_id?: string;
+          sync_client_secret_configured?: boolean;
+          ecosystem?: EcosystemSyncInfo;
+        }>('/api/admin/sso'),
       ]);
       setApiKeyInfo(keyRes);
       setSsoProviders(ssoRes.providers || []);
+      setSyncClientId(ssoRes.sync_client_id || '');
+      setSyncSecretConfigured(!!ssoRes.sync_client_secret_configured);
+      if (ssoRes.ecosystem) {
+        setEcosystem(ssoRes.ecosystem);
+        if (!theme && ssoRes.ecosystem.design) {
+          applyEcosystemTheme(ssoRes.ecosystem.design);
+        }
+      }
       const primary = (ssoRes.providers || []).find((p) => p.slug === 'oussamma');
       if (primary) {
         setSsoClientId(primary.client_id || '');
@@ -231,7 +269,7 @@ export default function App() {
     } catch {
       // ignore
     }
-  }, [user]);
+  }, [user, theme]);
 
   const refreshNativeStatus = useCallback(async () => {
     if (!native) return;
@@ -481,9 +519,9 @@ export default function App() {
           slug: 'oussamma',
           name: 'oussamma.tn (Super-Admin SSO)',
           issuer_url: base,
-          authorize_url: `${base}/api/oidc/authorize`,
-          token_url: `${base}/api/oidc/token`,
-          userinfo_url: `${base}/api/oidc/userinfo`,
+          authorize_url: `${base}/oauth/authorize`,
+          token_url: `${base}/oauth/token`,
+          userinfo_url: `${base}/oauth/userinfo`,
           client_id: ssoClientId.trim(),
           client_secret: ssoClientSecret.trim(),
           scopes: 'openid profile email roles',
@@ -497,6 +535,79 @@ export default function App() {
       showToast(`Erreur SSO : ${err?.message}`);
     } finally {
       setSavingSso(false);
+    }
+  };
+
+  const handleForceSync = async () => {
+    setSyncBusy(true);
+    try {
+      const res = await apiFetch<{
+        connected: boolean;
+        source: string;
+        design?: DesignConfig;
+        ai_enabled?: boolean;
+      }>('/api/admin/ecosystem-sync', { method: 'POST' });
+      setTheme(null);
+      if (res.design) applyEcosystemTheme(res.design);
+      await Promise.all([loadBootstrap(), refreshAdminConfig()]);
+      showToast(
+        res.ai_enabled
+          ? 'Thème et config IA synchronisés depuis oussamma.tn !'
+          : 'Thème synchronisé depuis oussamma.tn',
+      );
+    } catch (err: any) {
+      showToast(`Erreur sync : ${err?.message}`);
+    } finally {
+      setSyncBusy(false);
+    }
+  };
+
+  const handleSaveSyncClient = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setSyncBusy(true);
+    try {
+      const res = await apiFetch<{
+        source: string;
+        ai_enabled: boolean;
+        design?: DesignConfig;
+      }>('/api/admin/sync-client', {
+        method: 'PUT',
+        body: JSON.stringify({
+          sync_client_id: syncClientId.trim(),
+          sync_client_secret: syncClientSecret.trim(),
+        }),
+      });
+      setSyncClientSecret('');
+      setTheme(null);
+      if (res.design) applyEcosystemTheme(res.design);
+      await Promise.all([loadBootstrap(), refreshAdminConfig()]);
+      showToast(
+        res.ai_enabled
+          ? 'Client Sync enregistré : Thème + IA actifs !'
+          : 'Client Sync enregistré (vérifiez que le rôle autorisé est strictement super-admin).',
+      );
+    } catch (err: any) {
+      showToast(`Erreur Client Sync : ${err?.message}`);
+    } finally {
+      setSyncBusy(false);
+    }
+  };
+
+  const handleTestAi = async () => {
+    setSyncBusy(true);
+    setAiTestReply('');
+    try {
+      const res = await apiFetch<{ provider: string; model: string; reply: string }>(
+        '/api/admin/ai/test',
+        { method: 'POST' },
+      );
+      setAiTestReply(`${res.provider} / ${res.model} → ${res.reply}`);
+      showToast('Test IA réussi !');
+    } catch (err: any) {
+      setAiTestReply(`Erreur : ${err?.message || 'IA indisponible'}`);
+      showToast(`Erreur IA : ${err?.message}`);
+    } finally {
+      setSyncBusy(false);
     }
   };
 
@@ -759,11 +870,19 @@ export default function App() {
             </button>
             <button
               className="icon-btn"
-              onClick={() => setTheme((t) => (t === 'dark' ? 'light' : 'dark'))}
-              title="Changer de thème"
+              onClick={() =>
+                setTheme((t) => (t === null ? 'dark' : t === 'dark' ? 'light' : null))
+              }
+              title={
+                theme === null
+                  ? `Thème synchronisé (${bootstrap?.design?.active_theme || 'oussamma.tn'}) — cliquer pour changer`
+                  : theme === 'dark'
+                    ? 'Mode sombre — cliquer pour mode clair'
+                    : 'Mode clair — cliquer pour synchroniser oussamma.tn'
+              }
               aria-label="Changer de thème"
             >
-              {theme === 'dark' ? <Sun size={17} /> : <Moon size={17} />}
+              {theme === 'dark' ? <Sun size={17} /> : theme === 'light' ? <Sparkles size={17} /> : <Moon size={17} />}
             </button>
             <button
               className="icon-btn"
@@ -1311,20 +1430,123 @@ export default function App() {
               )}
             </section>
 
-            {/* Optional SSO OIDC Config */}
+            {/* Ecosystem Sync: Theme + AI Config from oussamma.tn */}
+            <section className="card">
+              <div className="card-header">
+                <div>
+                  <h2 className="card-title">
+                    <Sparkles size={19} style={{ color: 'var(--accent)' }} />
+                    Synchronisation Écosystème `oussamma.tn` (Thème + IA)
+                  </h2>
+                  <p className="card-subtitle">
+                    {ecosystem?.source || 'Synchronise automatiquement le thème et la config IA depuis oussamma.tn.'}
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  className="btn btn-secondary btn-sm"
+                  disabled={syncBusy}
+                  onClick={handleForceSync}
+                >
+                  <RefreshCw size={14} /> {syncBusy ? 'Sync…' : 'Synchroniser'}
+                </button>
+              </div>
+
+              <div className="btn-row" style={{ marginBottom: 14 }}>
+                <span className={`pill ${ecosystem?.connected ? 'success' : 'warning'}`}>
+                  <span className="dot" />
+                  {ecosystem?.connected ? 'Connecté à oussamma.tn' : 'Hors ligne'}
+                </span>
+                <span className="pill accent">
+                  Thème : {ecosystem?.design?.active_theme || bootstrap?.design?.active_theme || 'obsidian-brass'}
+                </span>
+                {(ecosystem?.design?.custom_accent || bootstrap?.design?.custom_accent) && (
+                  <span className="pill muted">
+                    Accent : {ecosystem?.design?.custom_accent || bootstrap?.design?.custom_accent}
+                  </span>
+                )}
+                <span className={`pill ${ecosystem?.ai_enabled ? 'success' : 'muted'}`}>
+                  IA :{' '}
+                  {ecosystem?.ai_enabled
+                    ? `${ecosystem.ai_provider} / ${ecosystem.ai_model}`
+                    : 'Non synchronisée'}
+                </span>
+              </div>
+
+              {ecosystem?.ai_enabled && (
+                <div className="btn-row" style={{ marginBottom: 14 }}>
+                  <button
+                    type="button"
+                    className="btn btn-primary btn-sm"
+                    disabled={syncBusy}
+                    onClick={handleTestAi}
+                  >
+                    <Sparkles size={14} /> Tester l’IA synchronisée
+                  </button>
+                </div>
+              )}
+
+              {aiTestReply && (
+                <div className="code-block" style={{ marginBottom: 14 }}>
+                  {aiTestReply}
+                </div>
+              )}
+
+              <form className="form-grid" onSubmit={handleSaveSyncClient}>
+                <div className="card-subtitle" style={{ marginBottom: 2 }}>
+                  Client OIDC <strong>strictement réservé à `super-admin`</strong> pour récupérer la config IA
+                  (utilisé uniquement pour <code>/api/admin/ecosystem-sync</code>) :
+                </div>
+                <div className="form-row-2">
+                  <div className="field">
+                    <label htmlFor="sync-cid">Client ID Sync Super-Admin</label>
+                    <input
+                      id="sync-cid"
+                      className="input"
+                      value={syncClientId}
+                      onChange={(e) => setSyncClientId(e.target.value)}
+                      placeholder="oidc_..."
+                    />
+                  </div>
+                  <div className="field">
+                    <label htmlFor="sync-csec">Client Secret Sync</label>
+                    <input
+                      id="sync-csec"
+                      className="input"
+                      type="password"
+                      value={syncClientSecret}
+                      onChange={(e) => setSyncClientSecret(e.target.value)}
+                      placeholder={
+                        syncSecretConfigured
+                          ? '•••••••• (laissez vide pour conserver)'
+                          : 'sec_...'
+                      }
+                    />
+                  </div>
+                </div>
+                <div>
+                  <button className="btn btn-secondary" type="submit" disabled={syncBusy}>
+                    {syncBusy ? 'Enregistrement…' : 'Enregistrer le Client Sync (IA)'}
+                  </button>
+                </div>
+              </form>
+            </section>
+
+            {/* SSO OIDC Config */}
             <section className="card">
               <div className="card-header">
                 <div>
                   <h2 className="card-title">
                     <Settings size={19} style={{ color: 'var(--accent)' }} />
-                    SSO OIDC `oussamma.tn` (Optionnel)
+                    SSO OIDC `oussamma.tn`
                   </h2>
                   <p className="card-subtitle">
                     URI de redirection :{' '}
                     <code>
                       {ssoProviders.find((p) => p.slug === 'oussamma')?.redirect_uri ||
-                        'https://admin.oussamma.tn/api/auth/sso/oussamma/callback'}
+                        'https://admin.oussamma.tn/callback'}
                     </code>
+                    {' · '}Endpoints : <code>/oauth/authorize</code>, <code>/oauth/token</code>
                   </p>
                 </div>
               </div>
@@ -1338,7 +1560,7 @@ export default function App() {
                       className="input"
                       value={ssoClientId}
                       onChange={(e) => setSsoClientId(e.target.value)}
-                      placeholder="client_..."
+                      placeholder="oidc_..."
                     />
                   </div>
                   <div className="field">

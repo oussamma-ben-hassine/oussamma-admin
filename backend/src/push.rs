@@ -13,15 +13,12 @@ use serde_json::json;
 use tokio_stream::{wrappers::BroadcastStream, StreamExt};
 
 use crate::{
-    auth::{
-        api_error, db_err, redirect_uri_for_slug, verify_bearer_superadmin, ApiResult,
-        SuperAdminAuth,
-    },
+    auth::{api_error, db_err, verify_bearer_superadmin, ApiResult, SuperAdminAuth},
     db::{
         generate_api_key, get_setting, list_devices, map_notification_row, set_setting,
         upsert_device_heartbeat, AppState,
     },
-    models::{PushNotification, SsoProviderInput},
+    models::PushNotification,
 };
 
 #[derive(Debug, Deserialize)]
@@ -511,91 +508,3 @@ pub async fn rotate_api_key_handler(
     })))
 }
 
-pub async fn get_sso_admin_handler(
-    State(state): State<AppState>,
-    _auth: SuperAdminAuth,
-) -> ApiResult<serde_json::Value> {
-    let conn = state
-        .db
-        .lock()
-        .map_err(|_| api_error(StatusCode::INTERNAL_SERVER_ERROR, "DB lock"))?;
-    let mut stmt = conn
-        .prepare(
-            "SELECT id, slug, name, issuer_url, authorize_url, token_url, userinfo_url,
-                    client_id, client_secret, scopes, is_active
-             FROM sso_providers ORDER BY id ASC",
-        )
-        .map_err(db_err)?;
-
-    let list: Vec<serde_json::Value> = stmt
-        .query_map([], |r| {
-            let slug: String = r.get(1)?;
-            let csec: String = r.get(8)?;
-            Ok(json!({
-                "id": r.get::<_, i64>(0)?,
-                "slug": slug,
-                "name": r.get::<_, String>(2)?,
-                "issuer_url": r.get::<_, String>(3)?,
-                "authorize_url": r.get::<_, String>(4)?,
-                "token_url": r.get::<_, String>(5)?,
-                "userinfo_url": r.get::<_, String>(6)?,
-                "client_id": r.get::<_, String>(7)?,
-                "has_client_secret": !csec.trim().is_empty(),
-                "scopes": r.get::<_, String>(9)?,
-                "is_active": r.get::<_, i64>(10)? != 0,
-                "redirect_uri": redirect_uri_for_slug(&state.public_base_url, &slug),
-            }))
-        })
-        .map_err(db_err)?
-        .flatten()
-        .collect();
-
-    Ok(Json(json!({ "providers": list })))
-}
-
-pub async fn upsert_sso_handler(
-    State(state): State<AppState>,
-    _auth: SuperAdminAuth,
-    Json(input): Json<SsoProviderInput>,
-) -> ApiResult<serde_json::Value> {
-    let slug = input.slug.trim().to_lowercase();
-    if slug.is_empty() {
-        return Err(api_error(StatusCode::BAD_REQUEST, "Slug SSO requis."));
-    }
-    let conn = state
-        .db
-        .lock()
-        .map_err(|_| api_error(StatusCode::INTERNAL_SERVER_ERROR, "DB lock"))?;
-    let now = Utc::now().to_rfc3339();
-    conn.execute(
-        "INSERT INTO sso_providers
-            (slug, name, issuer_url, authorize_url, token_url, userinfo_url, client_id, client_secret, scopes, is_active, created_at)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)
-         ON CONFLICT(slug) DO UPDATE SET
-            name = excluded.name,
-            issuer_url = excluded.issuer_url,
-            authorize_url = excluded.authorize_url,
-            token_url = excluded.token_url,
-            userinfo_url = excluded.userinfo_url,
-            client_id = excluded.client_id,
-            client_secret = CASE WHEN excluded.client_secret != '' THEN excluded.client_secret ELSE sso_providers.client_secret END,
-            scopes = excluded.scopes,
-            is_active = excluded.is_active",
-        params![
-            slug,
-            input.name.trim(),
-            input.issuer_url.trim(),
-            input.authorize_url.trim(),
-            input.token_url.trim(),
-            input.userinfo_url.trim(),
-            input.client_id.trim(),
-            input.client_secret.trim(),
-            input.scopes.trim(),
-            if input.is_active { 1 } else { 0 },
-            now,
-        ],
-    )
-    .map_err(db_err)?;
-
-    Ok(Json(json!({ "ok": true })))
-}

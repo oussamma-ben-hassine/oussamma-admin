@@ -24,6 +24,23 @@ export interface PublicSsoProvider {
   configured: boolean;
 }
 
+export interface DesignConfig {
+  active_theme: string;
+  custom_accent: string;
+}
+
+export interface EcosystemSyncInfo {
+  connected: boolean;
+  source: string;
+  synced_at: string | null;
+  design: DesignConfig;
+  ai_enabled: boolean;
+  ai_provider: string;
+  ai_model: string;
+  ai_endpoint_url: string;
+  ai_key_configured: boolean;
+}
+
 export interface BootstrapResponse {
   service: string;
   app_name: string;
@@ -32,6 +49,10 @@ export interface BootstrapResponse {
   oussamma_base_url: string;
   superadmin_only: boolean;
   allow_dev_sandbox: boolean;
+  design?: DesignConfig;
+  ai_ready?: boolean;
+  ai_provider?: string;
+  ai_model?: string;
   sso_providers: PublicSsoProvider[];
   apk: ApkInfo;
 }

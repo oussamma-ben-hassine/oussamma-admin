@@ -1,6 +1,53 @@
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DesignConfig {
+    #[serde(default = "default_theme")]
+    pub active_theme: String,
+    #[serde(default)]
+    pub custom_accent: String,
+}
+
+fn default_theme() -> String {
+    "obsidian-brass".to_string()
+}
+
+impl Default for DesignConfig {
+    fn default() -> Self {
+        Self {
+            active_theme: default_theme(),
+            custom_accent: String::new(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct AiConfig {
+    #[serde(default)]
+    pub enabled: bool,
+    #[serde(default)]
+    pub provider: String,
+    #[serde(default)]
+    pub model: String,
+    #[serde(default)]
+    pub api_key: String,
+    #[serde(default)]
+    pub endpoint_url: String,
+    #[serde(default)]
+    pub system_prompt: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SyncedEcosystemConfig {
+    pub connected: bool,
+    pub source: String,
+    pub synced_at: Option<String>,
+    pub superadmin_email: String,
+    pub design: DesignConfig,
+    pub ai_config: AiConfig,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct User {
     pub id: i64,
     pub email: String,
