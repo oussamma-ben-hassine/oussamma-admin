@@ -41,6 +41,14 @@ export interface EcosystemSyncInfo {
   ai_key_configured: boolean;
 }
 
+export interface EcosystemApp {
+  slug: string;
+  name: string;
+  url: string;
+  category: string;
+  description: string;
+}
+
 export interface BootstrapResponse {
   service: string;
   app_name: string;
@@ -54,8 +62,11 @@ export interface BootstrapResponse {
   ai_provider?: string;
   ai_model?: string;
   sso_providers: PublicSsoProvider[];
+  apps?: EcosystemApp[];
   apk: ApkInfo;
 }
+
+export type NotificationEventType = 'login' | 'change' | 'report' | 'alert' | 'system';
 
 export interface PushNotificationItem {
   id: number;
@@ -63,6 +74,9 @@ export interface PushNotificationItem {
   body: string;
   priority: 'normal' | 'urgent';
   source: string;
+  app_slug?: string;
+  event_type?: NotificationEventType;
+  url?: string;
   created_at: string;
   delivered_at: string | null;
   read_at: string | null;

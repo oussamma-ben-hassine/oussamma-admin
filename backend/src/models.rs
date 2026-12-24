@@ -82,9 +82,28 @@ pub struct PushNotification {
     pub body: String,
     pub priority: String, // "normal" | "urgent"
     pub source: String,
+    #[serde(default)]
+    pub app_slug: String, // "oussamma" | "drive" | "meds" | "lab" | "info" | ...
+    #[serde(default = "default_event_type")]
+    pub event_type: String, // "login" | "change" | "report" | "alert" | "system"
+    #[serde(default)]
+    pub url: String,
     pub created_at: String,
     pub delivered_at: Option<String>,
     pub read_at: Option<String>,
+}
+
+fn default_event_type() -> String {
+    "system".to_string()
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct EcosystemApp {
+    pub slug: String,
+    pub name: String,
+    pub url: String,
+    pub category: String,
+    pub description: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

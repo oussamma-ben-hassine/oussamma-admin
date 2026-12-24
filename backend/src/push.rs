@@ -29,6 +29,37 @@ pub struct SendPushInput {
     pub priority: Option<String>, // "normal" | "urgent"
     #[serde(default)]
     pub source: Option<String>,
+    #[serde(default)]
+    pub app_slug: Option<String>, // "oussamma" | "drive" | "meds" | "lab" | "info" | ...
+    #[serde(default)]
+    pub event_type: Option<String>, // "login" | "change" | "report" | "alert" | "system"
+    #[serde(default)]
+    pub url: Option<String>,
+}
+
+fn normalize_event_type(raw: Option<&str>) -> String {
+    match raw.map(|s| s.trim().to_lowercase()).as_deref() {
+        Some("login") | Some("connexion") | Some("auth") => "login".to_string(),
+        Some("change") | Some("changement") | Some("update") | Some("deploy") | Some("edit") => {
+            "change".to_string()
+        }
+        Some("report") | Some("rapport") | Some("dossier") => "report".to_string(),
+        Some("alert") | Some("alerte") | Some("urgent") | Some("error") => "alert".to_string(),
+        _ => "system".to_string(),
+    }
+}
+
+fn normalize_app_slug(raw: Option<&str>, source: &str) -> String {
+    if let Some(s) = raw.map(str::trim).filter(|s| !s.is_empty()) {
+        return s.to_lowercase().chars().take(40).collect();
+    }
+    let sl = source.to_lowercase();
+    for slug in ["meds", "lab", "drive", "info", "mail", "office", "hub", "coolify", "oussamma"] {
+        if sl.contains(slug) {
+            return slug.to_string();
+        }
+    }
+    "system".to_string()
 }
 
 fn check_api_key(state: &AppState, headers: &HeaderMap) -> bool {
@@ -90,8 +121,10 @@ pub async fn send_push_handler(
         ));
     }
 
+    let event_type = normalize_event_type(input.event_type.as_deref());
     let priority = match input.priority.as_deref().map(|s| s.trim().to_lowercase()) {
         Some(ref p) if p == "urgent" || p == "high" || p == "critical" => "urgent".to_string(),
+        _ if event_type == "alert" => "urgent".to_string(),
         _ => "normal".to_string(),
     };
     let source = input
@@ -103,6 +136,16 @@ pub async fn send_push_handler(
         .chars()
         .take(64)
         .collect::<String>();
+    let app_slug = normalize_app_slug(input.app_slug.as_deref(), &source);
+    let url = input
+        .url
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| s.starts_with("https://") || s.starts_with("http://"))
+        .unwrap_or("")
+        .chars()
+        .take(500)
+        .collect::<String>();
 
     let now = Utc::now().to_rfc3339();
     let notif = {
@@ -111,9 +154,9 @@ pub async fn send_push_handler(
             .lock()
             .map_err(|_| api_error(StatusCode::INTERNAL_SERVER_ERROR, "DB lock"))?;
         conn.execute(
-            "INSERT INTO push_notifications (title, body, priority, source, created_at)
-             VALUES (?1, ?2, ?3, ?4, ?5)",
-            params![title, body, priority, source, now],
+            "INSERT INTO push_notifications (title, body, priority, source, app_slug, event_type, url, created_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+            params![title, body, priority, source, app_slug, event_type, url, now],
         )
         .map_err(db_err)?;
         let id = conn.last_insert_rowid();
@@ -123,6 +166,9 @@ pub async fn send_push_handler(
             body,
             priority,
             source,
+            app_slug,
+            event_type,
+            url,
             created_at: now,
             delivered_at: None,
             read_at: None,
@@ -140,7 +186,9 @@ pub async fn send_push_handler(
 #[derive(Debug, Deserialize)]
 pub struct ListQuery {
     #[serde(default)]
-    pub filter: Option<String>, // "all" | "unread" | "urgent"
+    pub filter: Option<String>, // "all" | "unread" | "urgent" | "login" | "change" | "report" | "alert"
+    #[serde(default)]
+    pub app: Option<String>,
     #[serde(default)]
     pub limit: Option<i64>,
 }
@@ -150,11 +198,33 @@ pub async fn list_notifications_handler(
     _auth: SuperAdminAuth,
     Query(q): Query<ListQuery>,
 ) -> ApiResult<serde_json::Value> {
-    let limit = q.limit.unwrap_or(100).clamp(1, 500);
-    let where_clause = match q.filter.as_deref() {
-        Some("unread") => "WHERE read_at IS NULL",
-        Some("urgent") => "WHERE priority = 'urgent'",
-        _ => "",
+    let limit = q.limit.unwrap_or(150).clamp(1, 500);
+    let mut clauses: Vec<String> = Vec::new();
+    match q.filter.as_deref() {
+        Some("unread") => clauses.push("read_at IS NULL".to_string()),
+        Some("urgent") => clauses.push("priority = 'urgent'".to_string()),
+        Some("login") => clauses.push("event_type = 'login'".to_string()),
+        Some("change") => clauses.push("event_type = 'change'".to_string()),
+        Some("report") => clauses.push("event_type = 'report'".to_string()),
+        Some("alert") => clauses.push("(event_type = 'alert' OR priority = 'urgent')".to_string()),
+        _ => {}
+    }
+
+    let app_filter = q
+        .app
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty() && *s != "all")
+        .map(|s| s.to_lowercase());
+
+    if app_filter.is_some() {
+        clauses.push("app_slug = ?2".to_string());
+    }
+
+    let where_sql = if clauses.is_empty() {
+        String::new()
+    } else {
+        format!("WHERE {}", clauses.join(" AND "))
     };
 
     let conn = state
@@ -162,16 +232,22 @@ pub async fn list_notifications_handler(
         .lock()
         .map_err(|_| api_error(StatusCode::INTERNAL_SERVER_ERROR, "DB lock"))?;
     let sql = format!(
-        "SELECT id, title, body, priority, source, created_at, delivered_at, read_at
-         FROM push_notifications {where_clause}
+        "SELECT id, title, body, priority, source, app_slug, event_type, url, created_at, delivered_at, read_at
+         FROM push_notifications {where_sql}
          ORDER BY id DESC LIMIT ?1"
     );
     let mut stmt = conn.prepare(&sql).map_err(db_err)?;
-    let list: Vec<PushNotification> = stmt
-        .query_map(params![limit], map_notification_row)
-        .map_err(db_err)?
-        .flatten()
-        .collect();
+    let list: Vec<PushNotification> = if let Some(ref app) = app_filter {
+        stmt.query_map(params![limit, app], map_notification_row)
+            .map_err(db_err)?
+            .flatten()
+            .collect()
+    } else {
+        stmt.query_map(params![limit], map_notification_row)
+            .map_err(db_err)?
+            .flatten()
+            .collect()
+    };
 
     Ok(Json(json!({ "notifications": list })))
 }
@@ -214,7 +290,7 @@ pub async fn pending_notifications_handler(
     let since_id = q.since_id.unwrap_or(0);
     let mut stmt = conn
         .prepare(
-            "SELECT id, title, body, priority, source, created_at, delivered_at, read_at
+            "SELECT id, title, body, priority, source, app_slug, event_type, url, created_at, delivered_at, read_at
              FROM push_notifications
              WHERE id > ?1 AND delivered_at IS NULL
              ORDER BY id ASC LIMIT 50",
@@ -326,7 +402,7 @@ pub async fn ack_delivered_handler(
         )
         .map_err(db_err)?;
         conn.query_row(
-            "SELECT id, title, body, priority, source, created_at, delivered_at, read_at
+            "SELECT id, title, body, priority, source, app_slug, event_type, url, created_at, delivered_at, read_at
              FROM push_notifications WHERE id = ?1",
             params![id],
             map_notification_row,
@@ -361,7 +437,7 @@ pub async fn mark_read_handler(
         )
         .map_err(db_err)?;
         conn.query_row(
-            "SELECT id, title, body, priority, source, created_at, delivered_at, read_at
+            "SELECT id, title, body, priority, source, app_slug, event_type, url, created_at, delivered_at, read_at
              FROM push_notifications WHERE id = ?1",
             params![id],
             map_notification_row,

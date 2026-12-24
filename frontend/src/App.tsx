@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Browser } from '@capacitor/browser';
 import {
   AlertTriangle,
   BatteryCharging,
@@ -8,21 +9,31 @@ import {
   CheckCheck,
   Copy,
   Download,
+  ExternalLink,
   Eye,
   EyeOff,
+  FileText,
+  Globe,
+  HardDrive,
   KeyRound,
+  LayoutGrid,
+  LogIn,
   LogOut,
+  Mail,
+  Menu,
   Moon,
+  Pill,
   Radio,
   RefreshCw,
-  Send,
+  Server,
   Settings,
   Shield,
   Smartphone,
   Sparkles,
   Sun,
   Trash2,
-  Zap,
+  Wrench,
+  X,
 } from 'lucide-react';
 import {
   apiFetch,
@@ -49,12 +60,29 @@ import {
 import {
   BootstrapResponse,
   DesignConfig,
+  EcosystemApp,
   EcosystemSyncInfo,
+  NotificationEventType,
   PushNotificationItem,
   PushStatsResponse,
   SsoProviderAdmin,
   User,
 } from './types';
+
+type TabKey = 'inbox' | 'app';
+type FilterKey = 'all' | 'unread' | 'login' | 'change' | 'report' | 'alert';
+
+const DEFAULT_APPS: EcosystemApp[] = [
+  { slug: 'oussamma', name: 'oussamma.tn', url: 'https://oussamma.tn', category: 'Core', description: 'Portail principal & Serveur SSO' },
+  { slug: 'info', name: 'info.oussamma.tn', url: 'https://info.oussamma.tn', category: 'Intel', description: 'Intel Hub, veille & rapports' },
+  { slug: 'drive', name: 'drive.oussamma.tn', url: 'https://drive.oussamma.tn', category: 'Stockage', description: 'Drive & transferts de fichiers' },
+  { slug: 'meds', name: 'meds.oussamma.tn', url: 'https://meds.oussamma.tn', category: 'Santé', description: 'Oussamma Meds & rappels famille' },
+  { slug: 'lab', name: 'lab.oussamma.tn', url: 'https://lab.oussamma.tn', category: 'Dev', description: 'Drupal Lab & sandboxes Coolify' },
+  { slug: 'mail', name: 'mail.oussamma.tn', url: 'https://mail.oussamma.tn', category: 'Comm', description: 'Webmail & messagerie SMTP' },
+  { slug: 'office', name: 'office.oussamma.tn', url: 'https://office.oussamma.tn', category: 'Outils', description: 'Suite bureautique' },
+  { slug: 'hub', name: 'hub.oussamma.tn', url: 'https://hub.oussamma.tn', category: 'Portail', description: 'Hub des services' },
+  { slug: 'coolify', name: 'coolify.oussamma.tn', url: 'https://coolify.oussamma.tn', category: 'Infra', description: 'Déploiements & conteneurs' },
+];
 
 function applyEcosystemTheme(design?: DesignConfig | null) {
   if (!design) return;
@@ -67,7 +95,40 @@ function applyEcosystemTheme(design?: DesignConfig | null) {
   }
 }
 
-type TabKey = 'control' | 'inbox' | 'app';
+function getAppIcon(slug: string) {
+  switch (slug) {
+    case 'oussamma':
+      return <Globe size={17} />;
+    case 'info':
+      return <FileText size={17} />;
+    case 'drive':
+      return <HardDrive size={17} />;
+    case 'meds':
+      return <Pill size={17} />;
+    case 'lab':
+      return <Wrench size={17} />;
+    case 'mail':
+      return <Mail size={17} />;
+    case 'office':
+      return <FileText size={17} />;
+    case 'hub':
+      return <LayoutGrid size={17} />;
+    case 'coolify':
+      return <Server size={17} />;
+    default:
+      return <Globe size={17} />;
+  }
+}
+
+function getEventMeta(eventType?: NotificationEventType | string, priority?: string) {
+  if (eventType === 'login') return { label: 'Connexion', cls: 'login', icon: <LogIn size={12} /> };
+  if (eventType === 'change') return { label: 'Changement', cls: 'change', icon: <RefreshCw size={12} /> };
+  if (eventType === 'report') return { label: 'Rapport', cls: 'report', icon: <FileText size={12} /> };
+  if (eventType === 'alert' || priority === 'urgent') {
+    return { label: 'Alerte', cls: 'alert', icon: <AlertTriangle size={12} /> };
+  }
+  return { label: 'Système', cls: 'system', icon: <Bell size={12} /> };
+}
 
 function formatBytes(bytes?: number): string {
   if (!bytes || bytes <= 0) return '—';
@@ -109,7 +170,8 @@ export default function App() {
   const [bootstrap, setBootstrap] = useState<BootstrapResponse | null>(null);
   const [user, setUser] = useState<User | null>(null);
   const [authReady, setAuthReady] = useState(false);
-  const [tab, setTab] = useState<TabKey>('control');
+  const [tab, setTab] = useState<TabKey>('inbox');
+  const [menuOpen, setMenuOpen] = useState(false);
   const [theme, setTheme] = useState<'dark' | 'light' | null>(null);
 
   // Login state
@@ -120,16 +182,10 @@ export default function App() {
   const [serverUrlInput, setServerUrlInput] = useState(getApiBase() || DEFAULT_PROD_URL);
   const [showServerCfg, setShowServerCfg] = useState(false);
 
-  // Push Control Tower state
-  const [title, setTitle] = useState('');
-  const [body, setBody] = useState('');
-  const [priority, setPriority] = useState<'normal' | 'urgent'>('normal');
-  const [source, setSource] = useState('Tour de Contrôle');
-  const [sending, setSending] = useState(false);
-
-  // Inbox & Stats
+  // Notifications & Filters
   const [notifications, setNotifications] = useState<PushNotificationItem[]>([]);
-  const [filter, setFilter] = useState<'all' | 'unread' | 'urgent'>('all');
+  const [filter, setFilter] = useState<FilterKey>('all');
+  const [appFilter, setAppFilter] = useState<string>('all');
   const [stats, setStats] = useState<PushStatsResponse | null>(null);
   const [sseConnected, setSseConnected] = useState(false);
 
@@ -158,6 +214,22 @@ export default function App() {
     if (toastTimerRef.current) window.clearTimeout(toastTimerRef.current);
     toastTimerRef.current = window.setTimeout(() => setToast(''), 3800);
   }, []);
+
+  const openExternalApp = useCallback(
+    async (url: string) => {
+      setMenuOpen(false);
+      if (native) {
+        try {
+          await Browser.open({ url });
+          return;
+        } catch {
+          // fallback below
+        }
+      }
+      window.open(url, '_blank', 'noopener,noreferrer');
+    },
+    [native],
+  );
 
   useEffect(() => {
     if (theme) {
@@ -230,7 +302,7 @@ export default function App() {
     if (!user) return;
     try {
       const [listRes, statsRes] = await Promise.all([
-        apiFetch<{ notifications: PushNotificationItem[] }>('/api/push/notifications?limit=150'),
+        apiFetch<{ notifications: PushNotificationItem[] }>('/api/push/notifications?limit=200'),
         apiFetch<PushStatsResponse>('/api/push/stats'),
       ]);
       setNotifications(listRes.notifications || []);
@@ -277,7 +349,6 @@ export default function App() {
     setNativeStatus(st);
   }, [native]);
 
-  // Start Android Foreground Push Service automatically after Super-Admin login
   useEffect(() => {
     if (!user) return;
     refreshAllData();
@@ -287,7 +358,7 @@ export default function App() {
     }
   }, [user, native, refreshAllData, refreshAdminConfig, refreshNativeStatus]);
 
-  // Real-time SSE stream for instant updates in Control Tower
+  // Real-time SSE stream
   useEffect(() => {
     if (!user) return;
     const token = getToken();
@@ -306,7 +377,7 @@ export default function App() {
           if (prev.some((n) => n.id === item.id)) return prev;
           return [item, ...prev];
         });
-        playPingSound(item.priority === 'urgent');
+        playPingSound(item.priority === 'urgent' || item.event_type === 'alert');
         refreshAllData();
       } catch {
         refreshAllData();
@@ -387,62 +458,8 @@ export default function App() {
     setUser(null);
     setNotifications([]);
     setStats(null);
+    setMenuOpen(false);
     showToast('Déconnecté');
-  };
-
-  const handleSendPush = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!title.trim() || !body.trim()) {
-      showToast('Veuillez saisir un titre et un texte.');
-      return;
-    }
-    setSending(true);
-    try {
-      await apiFetch('/api/push/send', {
-        method: 'POST',
-        body: JSON.stringify({
-          title: title.trim(),
-          body: body.trim(),
-          priority,
-          source: source.trim() || 'Tour de Contrôle',
-        }),
-      });
-      setTitle('');
-      setBody('');
-      setPriority('normal');
-      showToast('🚀 Notification Push envoyée vers votre Android !');
-      refreshAllData();
-    } catch (err: any) {
-      showToast(`Erreur : ${err?.message || 'Envoi impossible'}`);
-    } finally {
-      setSending(false);
-    }
-  };
-
-  const handleQuickTestPush = async () => {
-    setSending(true);
-    try {
-      const nowStr = new Date().toLocaleTimeString('fr-FR', {
-        hour: '2-digit',
-        minute: '2-digit',
-        second: '2-digit',
-      });
-      await apiFetch('/api/push/send', {
-        method: 'POST',
-        body: JSON.stringify({
-          title: 'Test Tour de Contrôle',
-          body: `Liaison Push Android active à ${nowStr} depuis admin.oussamma.tn`,
-          priority: 'normal',
-          source: 'Test',
-        }),
-      });
-      showToast('Push de test envoyé !');
-      refreshAllData();
-    } catch (err: any) {
-      showToast(`Erreur : ${err?.message || 'Test impossible'}`);
-    } finally {
-      setSending(false);
-    }
   };
 
   const handleMarkRead = async (id: number) => {
@@ -474,26 +491,8 @@ export default function App() {
     }
   };
 
-  const handleResend = async (n: PushNotificationItem) => {
-    try {
-      await apiFetch('/api/push/send', {
-        method: 'POST',
-        body: JSON.stringify({
-          title: n.title,
-          body: n.body,
-          priority: n.priority,
-          source: n.source || 'Tour de Contrôle',
-        }),
-      });
-      showToast('Notification renvoyée !');
-      refreshAllData();
-    } catch (err: any) {
-      showToast(`Erreur : ${err?.message}`);
-    }
-  };
-
   const handleRotateApiKey = async () => {
-    if (!window.confirm('Régénérer la clé API Push ? L’ancienne clé cessera de fonctionner.')) {
+    if (!window.confirm('Régénérer la clé API Webhook ? L’ancienne clé cessera de fonctionner.')) {
       return;
     }
     try {
@@ -618,20 +617,26 @@ export default function App() {
       .catch(() => showToast('Copie impossible'));
   };
 
+  const ecosystemApps = bootstrap?.apps && bootstrap.apps.length > 0 ? bootstrap.apps : DEFAULT_APPS;
   const apkFullUrl = `${getAbsoluteBaseUrl()}/api/download/apk`;
 
   const filteredNotifications = useMemo(() => {
-    if (filter === 'unread') return notifications.filter((n) => !n.read_at);
-    if (filter === 'urgent') return notifications.filter((n) => n.priority === 'urgent');
-    return notifications;
-  }, [notifications, filter]);
+    return notifications.filter((n) => {
+      if (appFilter !== 'all' && (n.app_slug || 'system') !== appFilter) return false;
+      if (filter === 'unread') return !n.read_at;
+      if (filter === 'login') return n.event_type === 'login';
+      if (filter === 'change') return n.event_type === 'change';
+      if (filter === 'report') return n.event_type === 'report';
+      if (filter === 'alert') return n.event_type === 'alert' || n.priority === 'urgent';
+      return true;
+    });
+  }, [notifications, filter, appFilter]);
 
   const onlineAndroidDevice = useMemo(
     () => (stats?.devices || []).find((d) => d.online),
     [stats],
   );
   const latestAndroidDevice = useMemo(() => (stats?.devices || [])[0] || null, [stats]);
-
   const configuredSso = (bootstrap?.sso_providers || []).filter((p) => p.configured);
 
   if (!authReady) {
@@ -661,13 +666,28 @@ export default function App() {
               <Radio size={13} /> SUPER-ADMIN UNIQUEMENT
             </span>
             <h1>Oussamma Admin</h1>
-            <p>Tour de Contrôle &amp; Push Android · admin.oussamma.tn</p>
+            <p>Tour de Contrôle &amp; Notifications · admin.oussamma.tn</p>
           </div>
 
           <div className="card">
             {loginError && (
               <div className="error-box" style={{ marginBottom: 14 }}>
                 {loginError}
+              </div>
+            )}
+
+            {configuredSso.length > 0 && (
+              <div style={{ marginBottom: 14, display: 'flex', flexDirection: 'column', gap: 8 }}>
+                {configuredSso.map((p) => (
+                  <button
+                    key={p.slug}
+                    className="btn btn-primary"
+                    type="button"
+                    onClick={() => startSsoLogin(p.slug)}
+                  >
+                    <KeyRound size={17} /> Connexion SSO · {p.name}
+                  </button>
+                ))}
               </div>
             )}
 
@@ -700,26 +720,15 @@ export default function App() {
                 />
               </div>
 
-              <button className="btn btn-primary" type="submit" disabled={loginBusy}>
+              <button
+                className={configuredSso.length > 0 ? 'btn btn-secondary' : 'btn btn-primary'}
+                type="submit"
+                disabled={loginBusy}
+              >
                 <Shield size={17} />
-                {loginBusy ? 'Vérification Super-Admin…' : 'Se connecter (Super-Admin)'}
+                {loginBusy ? 'Vérification Super-Admin…' : 'Se connecter (identifiants)'}
               </button>
             </form>
-
-            {configuredSso.length > 0 && (
-              <div style={{ marginTop: 12, display: 'flex', flexDirection: 'column', gap: 8 }}>
-                {configuredSso.map((p) => (
-                  <button
-                    key={p.slug}
-                    className="btn btn-secondary"
-                    type="button"
-                    onClick={() => startSsoLogin(p.slug)}
-                  >
-                    <KeyRound size={16} /> Connexion SSO · {p.name}
-                  </button>
-                ))}
-              </div>
-            )}
 
             {bootstrap?.allow_dev_sandbox && (
               <button
@@ -779,8 +788,8 @@ export default function App() {
                 </span>
               </div>
               <p className="card-subtitle" style={{ marginBottom: 14 }}>
-                Installez l’application personnelle Super-Admin sur votre téléphone Android pour
-                recevoir instantanément les notifications push de la Tour de Contrôle.
+                Installez l’application Super-Admin pour recevoir en direct les connexions,
+                changements et rapports de toutes vos apps.
               </p>
               {bootstrap?.apk?.available ? (
                 <div className="btn-row">
@@ -813,804 +822,750 @@ export default function App() {
   }
 
   // =========================================================================
-  // AUTHENTICATED CONTROL TOWER
+  // AUTHENTICATED V2 CONTROL TOWER (Notifications ONLY + Ecosystem App Menu)
   // =========================================================================
   return (
-    <div className="app-shell">
+    <div className="v2-layout">
       {toast && <div className="toast">{toast}</div>}
 
-      <header className="topbar">
-        <div className="topbar-inner">
+      {menuOpen && (
+        <div className="sidebar-backdrop" onClick={() => setMenuOpen(false)} />
+      )}
+
+      {/* Sidebar / Mobile Drawer Menu */}
+      <aside className={`sidebar ${menuOpen ? 'open' : ''}`}>
+        <div className="sidebar-header">
           <div className="brand">
             <div className="brand-icon">
-              <Shield size={20} strokeWidth={2.3} />
+              <Shield size={19} strokeWidth={2.3} />
             </div>
             <div>
               <div className="brand-title">Oussamma Admin</div>
-              <div className="brand-sub">
-                Tour de Contrôle · {sseConnected ? 'Temps réel actif' : 'Reconnexion…'}
-              </div>
+              <div className="brand-sub">Tour de Contrôle V2</div>
             </div>
           </div>
-
-          <nav className="desktop-tabs">
-            <button
-              className={`tab-btn ${tab === 'control' ? 'active' : ''}`}
-              onClick={() => setTab('control')}
-            >
-              <Send size={16} /> Envoyer Push
-            </button>
-            <button
-              className={`tab-btn ${tab === 'inbox' ? 'active' : ''}`}
-              onClick={() => setTab('inbox')}
-            >
-              <Bell size={16} /> Historique
-              {(stats?.unread || 0) > 0 && (
-                <span className="pill danger" style={{ padding: '1px 7px', fontSize: 11 }}>
-                  {stats?.unread}
-                </span>
-              )}
-            </button>
-            <button
-              className={`tab-btn ${tab === 'app' ? 'active' : ''}`}
-              onClick={() => setTab('app')}
-            >
-              <Smartphone size={16} /> App Android &amp; API
-            </button>
-          </nav>
-
-          <div className="topbar-actions">
-            <button
-              className="icon-btn"
-              onClick={() => refreshAllData()}
-              title="Actualiser"
-              aria-label="Actualiser"
-            >
-              <RefreshCw size={17} />
-            </button>
-            <button
-              className="icon-btn"
-              onClick={() =>
-                setTheme((t) => (t === null ? 'dark' : t === 'dark' ? 'light' : null))
-              }
-              title={
-                theme === null
-                  ? `Thème synchronisé (${bootstrap?.design?.active_theme || 'oussamma.tn'}) — cliquer pour changer`
-                  : theme === 'dark'
-                    ? 'Mode sombre — cliquer pour mode clair'
-                    : 'Mode clair — cliquer pour synchroniser oussamma.tn'
-              }
-              aria-label="Changer de thème"
-            >
-              {theme === 'dark' ? <Sun size={17} /> : theme === 'light' ? <Sparkles size={17} /> : <Moon size={17} />}
-            </button>
-            <button
-              className="icon-btn"
-              onClick={handleLogout}
-              title={`Déconnexion (${user.email})`}
-              aria-label="Déconnexion"
-            >
-              <LogOut size={17} />
-            </button>
-          </div>
+          <button
+            className="icon-btn sidebar-close-btn"
+            onClick={() => setMenuOpen(false)}
+            aria-label="Fermer le menu"
+          >
+            <X size={17} />
+          </button>
         </div>
-      </header>
 
-      <main className="main-container">
-        {/* ======================== TAB 1: CONTROL TOWER ======================== */}
-        {tab === 'control' && (
-          <>
-            {/* Android Device Presence Banner */}
-            <div className={`status-banner ${onlineAndroidDevice ? 'online' : 'offline'}`}>
-              <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
-                <Smartphone size={20} />
-                <div>
-                  <div style={{ fontWeight: 700, fontSize: 14 }}>
-                    {onlineAndroidDevice
-                      ? `Android connecté : ${onlineAndroidDevice.device_name}`
-                      : latestAndroidDevice
-                        ? `Android hors ligne (${latestAndroidDevice.device_name})`
-                        : 'Aucun appareil Android connecté pour le moment'}
-                  </div>
-                  <div style={{ fontSize: 12, color: 'var(--text-secondary)' }}>
-                    {onlineAndroidDevice
-                      ? `Service Push actif · dernier ping ${formatRelative(onlineAndroidDevice.last_seen_at)}`
-                      : latestAndroidDevice
-                        ? `Dernière activité : ${formatRelative(latestAndroidDevice.last_seen_at)}`
-                        : 'Installez l’APK sur votre téléphone et connectez-vous en Super-Admin.'}
-                  </div>
-                </div>
-              </div>
-              <div className="btn-row">
-                <span className={`pill ${onlineAndroidDevice ? 'success' : 'warning'}`}>
-                  <span className="dot" />
-                  {onlineAndroidDevice ? 'En ligne' : 'En attente'}
-                </span>
-                {!native && bootstrap?.apk?.available && (
-                  <a
-                    className="btn btn-secondary btn-sm"
-                    href="/api/download/apk"
-                    download="oussamma-admin.apk"
-                  >
-                    <Download size={14} /> APK
-                  </a>
-                )}
-              </div>
-            </div>
-
-            {/* KPI Stats */}
-            <div className="stats-grid">
-              <div className="stat-card">
-                <span className="stat-label">Total envoyées</span>
-                <span className="stat-value">{stats?.total ?? 0}</span>
-              </div>
-              <div className="stat-card">
-                <span className="stat-label">Non lues</span>
-                <span className="stat-value" style={{ color: 'var(--accent)' }}>
-                  {stats?.unread ?? 0}
-                </span>
-              </div>
-              <div className="stat-card">
-                <span className="stat-label">Reçues Android</span>
-                <span className="stat-value" style={{ color: 'var(--success)' }}>
-                  {stats?.delivered ?? 0}
-                </span>
-              </div>
-              <div className="stat-card">
-                <span className="stat-label">Urgentes</span>
-                <span className="stat-value" style={{ color: 'var(--danger)' }}>
-                  {stats?.urgent ?? 0}
-                </span>
-              </div>
-            </div>
-
-            {/* Push Composer */}
-            <section className="card">
-              <div className="card-header">
-                <div>
-                  <h2 className="card-title">
-                    <BellRing size={19} style={{ color: 'var(--accent)' }} />
-                    Envoyer une notification Push
-                  </h2>
-                  <p className="card-subtitle">
-                    Envoi direct vers votre application Android Super-Admin avec titre et texte.
-                  </p>
-                </div>
-                <button
-                  type="button"
-                  className="btn btn-secondary btn-sm"
-                  disabled={sending}
-                  onClick={handleQuickTestPush}
-                >
-                  <Zap size={14} /> Test rapide
-                </button>
-              </div>
-
-              <form className="form-grid" onSubmit={handleSendPush}>
-                <div className="field">
-                  <label htmlFor="push-title">Titre de la notification *</label>
-                  <input
-                    id="push-title"
-                    className="input"
-                    type="text"
-                    required
-                    maxLength={200}
-                    value={title}
-                    onChange={(e) => setTitle(e.target.value)}
-                    placeholder="Ex : Déploiement Coolify terminé, Alerte serveur…"
-                  />
-                </div>
-
-                <div className="field">
-                  <label htmlFor="push-body">Texte de la notification *</label>
-                  <textarea
-                    id="push-body"
-                    className="textarea"
-                    required
-                    maxLength={2000}
-                    value={body}
-                    onChange={(e) => setBody(e.target.value)}
-                    placeholder="Saisissez le message qui s’affichera dans la notification Android…"
-                  />
-                </div>
-
-                <div className="form-row-2">
-                  <div className="field">
-                    <label>Priorité</label>
-                    <div className="priority-toggle">
-                      <button
-                        type="button"
-                        className={`priority-opt ${priority === 'normal' ? 'active-normal' : ''}`}
-                        onClick={() => setPriority('normal')}
-                      >
-                        <Bell size={15} /> Normale
-                      </button>
-                      <button
-                        type="button"
-                        className={`priority-opt ${priority === 'urgent' ? 'active-urgent' : ''}`}
-                        onClick={() => setPriority('urgent')}
-                      >
-                        <AlertTriangle size={15} /> Urgente
-                      </button>
-                    </div>
-                  </div>
-
-                  <div className="field">
-                    <label htmlFor="push-source">Source / Étiquette</label>
-                    <input
-                      id="push-source"
-                      className="input"
-                      type="text"
-                      maxLength={64}
-                      value={source}
-                      onChange={(e) => setSource(e.target.value)}
-                      placeholder="Tour de Contrôle"
-                    />
-                  </div>
-                </div>
-
-                <div className="btn-row" style={{ marginTop: 4 }}>
-                  <button
-                    className="btn btn-primary"
-                    type="submit"
-                    disabled={sending || !title.trim() || !body.trim()}
-                    style={{ flex: 1 }}
-                  >
-                    <Send size={17} />
-                    {sending ? 'Envoi en cours…' : 'Envoyer le Push sur l’application'}
-                  </button>
-                </div>
-              </form>
-            </section>
-
-            {/* Latest 5 Notifications Preview */}
-            <section className="card">
-              <div className="card-header">
-                <h2 className="card-title">
-                  <Bell size={18} style={{ color: 'var(--accent)' }} />
-                  Dernières notifications
-                </h2>
-                {notifications.length > 0 && (
-                  <button
-                    type="button"
-                    className="btn btn-secondary btn-sm"
-                    onClick={() => setTab('inbox')}
-                  >
-                    Voir tout ({notifications.length})
-                  </button>
-                )}
-              </div>
-
-              {notifications.length === 0 ? (
-                <div className="empty-state">
-                  <Bell size={28} style={{ opacity: 0.45 }} />
-                  <div>Aucune notification envoyée pour le moment.</div>
-                </div>
-              ) : (
-                <div className="notif-list">
-                  {notifications.slice(0, 5).map((n) => (
-                    <div
-                      key={n.id}
-                      className={`notif-item ${!n.read_at ? 'unread' : ''} ${n.priority === 'urgent' ? 'urgent' : ''}`}
-                    >
-                      <div className="notif-top">
-                        <h3 className="notif-title">{n.title}</h3>
-                        <div className="btn-row" style={{ gap: 6 }}>
-                          {n.priority === 'urgent' && (
-                            <span className="pill danger">Urgente</span>
-                          )}
-                          {n.delivered_at ? (
-                            <span className="pill success" title={`Reçue le ${formatDateTime(n.delivered_at)}`}>
-                              <CheckCheck size={13} /> Reçue
-                            </span>
-                          ) : (
-                            <span className="pill muted">Envoyée</span>
-                          )}
-                        </div>
-                      </div>
-                      <p className="notif-body">{n.body}</p>
-                      <div className="notif-meta">
-                        <span>
-                          #{n.id} · {n.source} · {formatDateTime(n.created_at)}
-                        </span>
-                        <div className="btn-row" style={{ gap: 6 }}>
-                          {!n.read_at && (
-                            <button
-                              type="button"
-                              className="btn btn-secondary btn-sm"
-                              onClick={() => handleMarkRead(n.id)}
-                            >
-                              <Check size={13} /> Lu
-                            </button>
-                          )}
-                        </div>
-                      </div>
-                    </div>
-                  ))}
-                </div>
-              )}
-            </section>
-          </>
-        )}
-
-        {/* ======================== TAB 2: INBOX / HISTORY ======================== */}
-        {tab === 'inbox' && (
-          <section className="card">
-            <div className="card-header">
-              <div>
-                <h2 className="card-title">
-                  <Bell size={19} style={{ color: 'var(--accent)' }} />
-                  Historique des Push ({filteredNotifications.length})
-                </h2>
-                <p className="card-subtitle">
-                  Suivi en temps réel des notifications envoyées et reçues sur Android.
-                </p>
-              </div>
-              <div className="btn-row">
-                {(stats?.unread || 0) > 0 && (
-                  <button
-                    type="button"
-                    className="btn btn-secondary btn-sm"
-                    onClick={handleMarkAllRead}
-                  >
-                    <CheckCheck size={14} /> Tout marquer lu
-                  </button>
-                )}
-              </div>
-            </div>
-
-            <div className="btn-row" style={{ marginBottom: 14 }}>
-              {(['all', 'unread', 'urgent'] as const).map((f) => (
-                <button
-                  key={f}
-                  type="button"
-                  className={`btn btn-sm ${filter === f ? 'btn-primary' : 'btn-secondary'}`}
-                  onClick={() => setFilter(f)}
-                >
-                  {f === 'all' ? 'Toutes' : f === 'unread' ? 'Non lues' : 'Urgentes'}
-                </button>
-              ))}
-            </div>
-
-            {filteredNotifications.length === 0 ? (
-              <div className="empty-state">
-                <Bell size={30} style={{ opacity: 0.45 }} />
-                <div>Aucune notification dans ce filtre.</div>
-              </div>
-            ) : (
-              <div className="notif-list">
-                {filteredNotifications.map((n) => (
-                  <div
-                    key={n.id}
-                    className={`notif-item ${!n.read_at ? 'unread' : ''} ${n.priority === 'urgent' ? 'urgent' : ''}`}
-                  >
-                    <div className="notif-top">
-                      <h3 className="notif-title">{n.title}</h3>
-                      <div className="btn-row" style={{ gap: 6 }}>
-                        {n.priority === 'urgent' && <span className="pill danger">Urgente</span>}
-                        {n.read_at ? (
-                          <span className="pill accent">Lue</span>
-                        ) : n.delivered_at ? (
-                          <span className="pill success">
-                            <CheckCheck size={13} /> Reçue Android
-                          </span>
-                        ) : (
-                          <span className="pill muted">En attente Android</span>
-                        )}
-                      </div>
-                    </div>
-                    <p className="notif-body">{n.body}</p>
-                    <div className="notif-meta">
-                      <span>
-                        #{n.id} · {n.source} · {formatDateTime(n.created_at)}
-                      </span>
-                      <div className="btn-row" style={{ gap: 6 }}>
-                        {!n.read_at && (
-                          <button
-                            type="button"
-                            className="btn btn-secondary btn-sm"
-                            onClick={() => handleMarkRead(n.id)}
-                          >
-                            <Check size={13} /> Marquer lu
-                          </button>
-                        )}
-                        <button
-                          type="button"
-                          className="btn btn-secondary btn-sm"
-                          onClick={() => handleResend(n)}
-                          title="Renvoyer ce push"
-                        >
-                          <Send size={13} /> Renvoyer
-                        </button>
-                        <button
-                          type="button"
-                          className="btn btn-danger btn-sm"
-                          onClick={() => handleDelete(n.id)}
-                          title="Supprimer"
-                        >
-                          <Trash2 size={13} />
-                        </button>
-                      </div>
-                    </div>
-                  </div>
-                ))}
-              </div>
+        <div className="menu-section-label">Tour de Contrôle</div>
+        <div className="menu-list">
+          <button
+            className={`menu-item ${tab === 'inbox' ? 'active' : ''}`}
+            onClick={() => {
+              setTab('inbox');
+              setMenuOpen(false);
+            }}
+          >
+            <span className="menu-item-left">
+              <Bell size={17} />
+              <span className="menu-item-title">Notifications</span>
+            </span>
+            {(stats?.unread || 0) > 0 && (
+              <span className="pill danger" style={{ padding: '1px 7px', fontSize: 11 }}>
+                {stats?.unread}
+              </span>
             )}
-          </section>
-        )}
+          </button>
 
-        {/* ======================== TAB 3: ANDROID APP & API ======================== */}
-        {tab === 'app' && (
-          <>
-            {/* Native Android Service Panel (visible inside APK) */}
-            {native && (
+          <button
+            className={`menu-item ${tab === 'app' ? 'active' : ''}`}
+            onClick={() => {
+              setTab('app');
+              setMenuOpen(false);
+            }}
+          >
+            <span className="menu-item-left">
+              <Smartphone size={17} />
+              <span className="menu-item-title">Android &amp; API</span>
+            </span>
+          </button>
+        </div>
+
+        <div className="menu-section-label">Mes applications</div>
+        <div className="menu-list">
+          {ecosystemApps.map((app) => (
+            <button
+              key={app.slug}
+              className="menu-item"
+              onClick={() => openExternalApp(app.url)}
+              title={`Ouvrir ${app.url}`}
+            >
+              <span className="menu-item-left">
+                {getAppIcon(app.slug)}
+                <span className="menu-item-text">
+                  <span className="menu-item-title">{app.name}</span>
+                  <span className="menu-item-sub">{app.description}</span>
+                </span>
+              </span>
+              <ExternalLink size={14} style={{ flexShrink: 0, opacity: 0.65 }} />
+            </button>
+          ))}
+        </div>
+
+        <div className="sidebar-footer">
+          <div style={{ fontWeight: 700, color: 'var(--text-secondary)' }}>{user.email}</div>
+          <div>
+            {sseConnected ? '● Flux temps réel actif' : '○ Reconnexion en cours…'}
+          </div>
+          <button
+            className="btn btn-secondary btn-sm"
+            style={{ marginTop: 8, width: '100%' }}
+            onClick={handleLogout}
+          >
+            <LogOut size={14} /> Déconnexion
+          </button>
+        </div>
+      </aside>
+
+      {/* Main Content */}
+      <div className="v2-content">
+        <header className="topbar">
+          <div className="topbar-inner" style={{ maxWidth: 1120 }}>
+            <div className="brand">
+              <button
+                className="icon-btn mobile-menu-btn"
+                onClick={() => setMenuOpen(true)}
+                aria-label="Ouvrir le menu"
+              >
+                <Menu size={19} />
+              </button>
+              <div>
+                <div className="brand-title">
+                  {tab === 'inbox' ? 'Notifications' : 'Android, Écosystème & API'}
+                </div>
+                <div className="brand-sub">
+                  {sseConnected ? 'Temps réel actif' : 'Reconnexion…'}
+                  {(stats?.unread || 0) > 0 ? ` · ${stats?.unread} non lue(s)` : ''}
+                </div>
+              </div>
+            </div>
+
+            <div className="topbar-actions">
+              <button
+                className="icon-btn"
+                onClick={() => refreshAllData()}
+                title="Actualiser"
+                aria-label="Actualiser"
+              >
+                <RefreshCw size={17} />
+              </button>
+              <button
+                className="icon-btn"
+                onClick={() =>
+                  setTheme((t) => (t === null ? 'dark' : t === 'dark' ? 'light' : null))
+                }
+                title={
+                  theme === null
+                    ? `Thème synchronisé (${bootstrap?.design?.active_theme || 'oussamma.tn'})`
+                    : theme === 'dark'
+                      ? 'Mode sombre'
+                      : 'Mode clair'
+                }
+                aria-label="Changer de thème"
+              >
+                {theme === 'dark' ? (
+                  <Sun size={17} />
+                ) : theme === 'light' ? (
+                  <Sparkles size={17} />
+                ) : (
+                  <Moon size={17} />
+                )}
+              </button>
+            </div>
+          </div>
+        </header>
+
+        <main className="main-container" style={{ maxWidth: 1120 }}>
+          {/* ======================== NOTIFICATIONS FEED (ONLY) ======================== */}
+          {tab === 'inbox' && (
+            <>
+              {/* Compact Android Device Presence Banner */}
+              <div className={`status-banner ${onlineAndroidDevice ? 'online' : 'offline'}`}>
+                <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+                  <Smartphone size={19} />
+                  <div>
+                    <div style={{ fontWeight: 700, fontSize: 13.5 }}>
+                      {onlineAndroidDevice
+                        ? `Android en ligne : ${onlineAndroidDevice.device_name}`
+                        : latestAndroidDevice
+                          ? `Android hors ligne (${latestAndroidDevice.device_name})`
+                          : 'Aucun téléphone Android connecté'}
+                    </div>
+                    <div style={{ fontSize: 12, color: 'var(--text-secondary)' }}>
+                      {onlineAndroidDevice
+                        ? `Dernier ping ${formatRelative(onlineAndroidDevice.last_seen_at)}`
+                        : latestAndroidDevice
+                          ? `Dernière activité : ${formatRelative(latestAndroidDevice.last_seen_at)}`
+                          : 'Installez l’APK pour recevoir les alertes push en direct.'}
+                    </div>
+                  </div>
+                </div>
+                <div className="btn-row">
+                  <span className={`pill ${onlineAndroidDevice ? 'success' : 'warning'}`}>
+                    <span className="dot" />
+                    {onlineAndroidDevice ? 'Connecté' : 'En attente'}
+                  </span>
+                  {!native && bootstrap?.apk?.available && (
+                    <a
+                      className="btn btn-secondary btn-sm"
+                      href="/api/download/apk"
+                      download="oussamma-admin.apk"
+                    >
+                      <Download size={14} /> APK
+                    </a>
+                  )}
+                </div>
+              </div>
+
+              {/* KPI Stats */}
+              <div className="stats-grid">
+                <div className="stat-card">
+                  <span className="stat-label">Total</span>
+                  <span className="stat-value">{stats?.total ?? 0}</span>
+                </div>
+                <div className="stat-card">
+                  <span className="stat-label">Non lues</span>
+                  <span className="stat-value" style={{ color: 'var(--accent)' }}>
+                    {stats?.unread ?? 0}
+                  </span>
+                </div>
+                <div className="stat-card">
+                  <span className="stat-label">Reçues Android</span>
+                  <span className="stat-value" style={{ color: 'var(--success)' }}>
+                    {stats?.delivered ?? 0}
+                  </span>
+                </div>
+                <div className="stat-card">
+                  <span className="stat-label">Alertes urgentes</span>
+                  <span className="stat-value" style={{ color: 'var(--danger)' }}>
+                    {stats?.urgent ?? 0}
+                  </span>
+                </div>
+              </div>
+
+              {/* Notifications List Card */}
               <section className="card">
                 <div className="card-header">
                   <div>
                     <h2 className="card-title">
-                      <Smartphone size={19} style={{ color: 'var(--accent)' }} />
-                      Service Push Android natif
+                      <Bell size={19} style={{ color: 'var(--accent)' }} />
+                      Flux des notifications ({filteredNotifications.length})
                     </h2>
                     <p className="card-subtitle">
-                      Maintient la réception instantanée même écran verrouillé ou app fermée.
+                      Connexions, changements, rapports et alertes de toutes vos applications.
                     </p>
                   </div>
-                  <span className={`pill ${nativeStatus?.running ? 'success' : 'danger'}`}>
-                    <span className="dot" />
-                    {nativeStatus?.running ? 'Actif en arrière-plan' : 'Arrêté'}
-                  </span>
+                  {(stats?.unread || 0) > 0 && (
+                    <button
+                      type="button"
+                      className="btn btn-secondary btn-sm"
+                      onClick={handleMarkAllRead}
+                    >
+                      <CheckCheck size={14} /> Tout marquer lu
+                    </button>
+                  )}
                 </div>
 
-                <div className="btn-row" style={{ marginBottom: 14 }}>
-                  <span
-                    className={`pill ${nativeStatus?.notificationsEnabled ? 'success' : 'danger'}`}
+                <div className="filter-bar">
+                  <div className="filter-chips">
+                    {(
+                      [
+                        { id: 'all', label: 'Toutes' },
+                        { id: 'unread', label: 'Non lues' },
+                        { id: 'login', label: 'Connexions' },
+                        { id: 'change', label: 'Changements' },
+                        { id: 'report', label: 'Rapports' },
+                        { id: 'alert', label: 'Alertes' },
+                      ] as const
+                    ).map((f) => (
+                      <button
+                        key={f.id}
+                        type="button"
+                        className={`btn btn-sm ${filter === f.id ? 'btn-primary' : 'btn-secondary'}`}
+                        onClick={() => setFilter(f.id)}
+                      >
+                        {f.label}
+                      </button>
+                    ))}
+                  </div>
+
+                  <select
+                    className="select"
+                    style={{ width: 'auto', minWidth: 180, padding: '7px 11px', fontSize: 13 }}
+                    value={appFilter}
+                    onChange={(e) => setAppFilter(e.target.value)}
+                    aria-label="Filtrer par application"
                   >
-                    Notifications : {nativeStatus?.notificationsEnabled ? 'Autorisées' : 'Bloquées'}
-                  </span>
-                  <span
-                    className={`pill ${
-                      nativeStatus?.ignoringBatteryOptimizations ? 'success' : 'warning'
-                    }`}
-                  >
-                    Batterie :{' '}
-                    {nativeStatus?.ignoringBatteryOptimizations
-                      ? 'Non restreinte (OK)'
-                      : 'Optimisée (à désactiver)'}
-                  </span>
+                    <option value="all">Toutes les apps</option>
+                    {ecosystemApps.map((a) => (
+                      <option key={a.slug} value={a.slug}>
+                        {a.name}
+                      </option>
+                    ))}
+                    <option value="system">Système</option>
+                  </select>
                 </div>
 
-                <div className="btn-row">
-                  <button
-                    type="button"
-                    className="btn btn-primary"
-                    onClick={async () => {
-                      await requestNotificationPermission();
-                      const ok = await startNativePushService();
-                      await refreshNativeStatus();
-                      showToast(ok ? 'Service Push Android démarré !' : 'Impossible de démarrer');
-                    }}
-                  >
-                    <Radio size={16} /> Démarrer / Relancer le service
-                  </button>
+                {filteredNotifications.length === 0 ? (
+                  <div className="empty-state">
+                    <Bell size={32} style={{ opacity: 0.45 }} />
+                    <div style={{ fontWeight: 700, color: 'var(--text)' }}>
+                      Aucune notification pour ce filtre
+                    </div>
+                    <div style={{ fontSize: 13 }}>
+                      Les connexions, changements et rapports de vos applications apparaîtront ici
+                      en temps réel.
+                    </div>
+                  </div>
+                ) : (
+                  <div className="notif-list">
+                    {filteredNotifications.map((n) => {
+                      const ev = getEventMeta(n.event_type, n.priority);
+                      return (
+                        <div
+                          key={n.id}
+                          className={`notif-item ${!n.read_at ? 'unread' : ''} ${
+                            n.priority === 'urgent' || n.event_type === 'alert' ? 'urgent' : ''
+                          }`}
+                        >
+                          <div className="notif-top">
+                            <div style={{ display: 'flex', flexDirection: 'column', gap: 5 }}>
+                              <div className="btn-row" style={{ gap: 6 }}>
+                                <span className={`event-badge ${ev.cls}`}>
+                                  {ev.icon} {ev.label}
+                                </span>
+                                <span className="pill muted" style={{ fontSize: 11 }}>
+                                  {n.source || n.app_slug || 'Système'}
+                                </span>
+                              </div>
+                              <h3 className="notif-title">{n.title}</h3>
+                            </div>
+                            <div className="btn-row" style={{ gap: 6 }}>
+                              {n.read_at ? (
+                                <span className="pill accent">Lue</span>
+                              ) : n.delivered_at ? (
+                                <span className="pill success">
+                                  <CheckCheck size={13} /> Reçue
+                                </span>
+                              ) : (
+                                <span className="pill muted">En attente</span>
+                              )}
+                            </div>
+                          </div>
 
-                  {!nativeStatus?.ignoringBatteryOptimizations && (
+                          <p className="notif-body">{n.body}</p>
+
+                          <div className="notif-meta">
+                            <span>
+                              #{n.id} · {formatDateTime(n.created_at)}
+                            </span>
+                            <div className="btn-row" style={{ gap: 6 }}>
+                              {n.url && (
+                                <button
+                                  type="button"
+                                  className="btn btn-secondary btn-sm"
+                                  onClick={() => openExternalApp(n.url!)}
+                                >
+                                  <ExternalLink size={13} /> Ouvrir
+                                </button>
+                              )}
+                              {!n.read_at && (
+                                <button
+                                  type="button"
+                                  className="btn btn-secondary btn-sm"
+                                  onClick={() => handleMarkRead(n.id)}
+                                >
+                                  <Check size={13} /> Marquer lu
+                                </button>
+                              )}
+                              <button
+                                type="button"
+                                className="btn btn-danger btn-sm"
+                                onClick={() => handleDelete(n.id)}
+                                title="Supprimer"
+                              >
+                                <Trash2 size={13} />
+                              </button>
+                            </div>
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+              </section>
+            </>
+          )}
+
+          {/* ======================== ANDROID, ECOSYSTEM SYNC & API ======================== */}
+          {tab === 'app' && (
+            <>
+              {native && (
+                <section className="card">
+                  <div className="card-header">
+                    <div>
+                      <h2 className="card-title">
+                        <Smartphone size={19} style={{ color: 'var(--accent)' }} />
+                        Service Push Android natif
+                      </h2>
+                      <p className="card-subtitle">
+                        Maintient la réception instantanée même écran verrouillé ou app fermée.
+                      </p>
+                    </div>
+                    <span className={`pill ${nativeStatus?.running ? 'success' : 'danger'}`}>
+                      <span className="dot" />
+                      {nativeStatus?.running ? 'Actif en arrière-plan' : 'Arrêté'}
+                    </span>
+                  </div>
+
+                  <div className="btn-row" style={{ marginBottom: 14 }}>
+                    <span
+                      className={`pill ${
+                        nativeStatus?.notificationsEnabled ? 'success' : 'danger'
+                      }`}
+                    >
+                      Notifications : {nativeStatus?.notificationsEnabled ? 'Autorisées' : 'Bloquées'}
+                    </span>
+                    <span
+                      className={`pill ${
+                        nativeStatus?.ignoringBatteryOptimizations ? 'success' : 'warning'
+                      }`}
+                    >
+                      Batterie :{' '}
+                      {nativeStatus?.ignoringBatteryOptimizations
+                        ? 'Non restreinte (OK)'
+                        : 'Optimisée (à désactiver)'}
+                    </span>
+                  </div>
+
+                  <div className="btn-row">
+                    <button
+                      type="button"
+                      className="btn btn-primary"
+                      onClick={async () => {
+                        await requestNotificationPermission();
+                        const ok = await startNativePushService();
+                        await refreshNativeStatus();
+                        showToast(ok ? 'Service Push Android démarré !' : 'Impossible de démarrer');
+                      }}
+                    >
+                      <Radio size={16} /> Démarrer / Relancer le service
+                    </button>
+
+                    {!nativeStatus?.ignoringBatteryOptimizations && (
+                      <button
+                        type="button"
+                        className="btn btn-secondary"
+                        onClick={async () => {
+                          await requestUnrestrictedBattery();
+                          setTimeout(refreshNativeStatus, 1500);
+                        }}
+                      >
+                        <BatteryCharging size={16} /> Autoriser hors batterie
+                      </button>
+                    )}
+
                     <button
                       type="button"
                       className="btn btn-secondary"
                       onClick={async () => {
-                        await requestUnrestrictedBattery();
-                        setTimeout(refreshNativeStatus, 1500);
+                        const ok = await triggerNativeLocalTest(
+                          'Test local Oussamma Admin',
+                          'Les notifications Android fonctionnent parfaitement !',
+                        );
+                        showToast(ok ? 'Notification locale envoyée' : 'Permission requise');
                       }}
                     >
-                      <BatteryCharging size={16} /> Autoriser hors batterie
+                      <BellRing size={16} /> Test notif locale
                     </button>
-                  )}
+                  </div>
+                </section>
+              )}
 
+              {/* APK Download Card */}
+              <section className="card">
+                <div className="card-header">
+                  <div>
+                    <h2 className="card-title">
+                      <Download size={19} style={{ color: 'var(--accent)' }} />
+                      Télécharger l’APK Android (`oussamma-admin.apk`)
+                    </h2>
+                    <p className="card-subtitle">
+                      Lien direct hébergé sur Coolify pour installer ou mettre à jour votre app.
+                    </p>
+                  </div>
+                  <span className={`pill ${bootstrap?.apk?.available ? 'success' : 'warning'}`}>
+                    v{bootstrap?.apk?.version || '1.0.0'} · {formatBytes(bootstrap?.apk?.size_bytes)}
+                  </span>
+                </div>
+
+                <div className="code-block" style={{ marginBottom: 12 }}>
+                  {apkFullUrl}
+                </div>
+
+                <div className="btn-row">
+                  <a
+                    className="btn btn-primary"
+                    href={apkFullUrl}
+                    download="oussamma-admin.apk"
+                  >
+                    <Download size={16} /> Télécharger oussamma-admin.apk
+                  </a>
                   <button
                     type="button"
                     className="btn btn-secondary"
-                    onClick={async () => {
-                      const ok = await triggerNativeLocalTest(
-                        'Test local Oussamma Admin',
-                        'Si vous voyez ceci, les notifications Android fonctionnent parfaitement !',
-                      );
-                      showToast(ok ? 'Notification locale envoyée' : 'Permission requise');
+                    onClick={() => copyText(apkFullUrl, 'Lien APK')}
+                  >
+                    <Copy size={16} /> Copier le lien
+                  </button>
+                </div>
+
+                {bootstrap?.apk?.sha256 && (
+                  <div
+                    style={{
+                      marginTop: 10,
+                      fontSize: 11,
+                      color: 'var(--text-muted)',
+                      wordBreak: 'break-all',
                     }}
                   >
-                    <BellRing size={16} /> Test notif locale
-                  </button>
-                </div>
-              </section>
-            )}
-
-            {/* APK Download Card */}
-            <section className="card">
-              <div className="card-header">
-                <div>
-                  <h2 className="card-title">
-                    <Download size={19} style={{ color: 'var(--accent)' }} />
-                    Télécharger l’APK Android (`oussamma-admin.apk`)
-                  </h2>
-                  <p className="card-subtitle">
-                    Lien direct hébergé sur Coolify pour installer ou mettre à jour votre app
-                    Android.
-                  </p>
-                </div>
-                <span className={`pill ${bootstrap?.apk?.available ? 'success' : 'warning'}`}>
-                  v{bootstrap?.apk?.version || '1.0.0'} · {formatBytes(bootstrap?.apk?.size_bytes)}
-                </span>
-              </div>
-
-              <div className="code-block" style={{ marginBottom: 12 }}>
-                {apkFullUrl}
-              </div>
-
-              <div className="btn-row">
-                <a
-                  className="btn btn-primary"
-                  href={apkFullUrl}
-                  download="oussamma-admin.apk"
-                >
-                  <Download size={16} /> Télécharger oussamma-admin.apk
-                </a>
-                <button
-                  type="button"
-                  className="btn btn-secondary"
-                  onClick={() => copyText(apkFullUrl, 'Lien APK')}
-                >
-                  <Copy size={16} /> Copier le lien
-                </button>
-              </div>
-
-              {bootstrap?.apk?.sha256 && (
-                <div style={{ marginTop: 10, fontSize: 11, color: 'var(--text-muted)', wordBreak: 'break-all' }}>
-                  SHA-256 : {bootstrap.apk.sha256}
-                </div>
-              )}
-            </section>
-
-            {/* Push Webhook API Key Card */}
-            <section className="card">
-              <div className="card-header">
-                <div>
-                  <h2 className="card-title">
-                    <KeyRound size={19} style={{ color: 'var(--accent)' }} />
-                    API Push externe (Webhook)
-                  </h2>
-                  <p className="card-subtitle">
-                    Envoyez un push vers votre téléphone depuis Coolify, vos scripts, bots ou autres
-                    apps `oussamma.tn`.
-                  </p>
-                </div>
-                <button
-                  type="button"
-                  className="btn btn-danger btn-sm"
-                  onClick={handleRotateApiKey}
-                >
-                  <RefreshCw size={13} /> Régénérer
-                </button>
-              </div>
-
-              {apiKeyInfo && (
-                <>
-                  <div className="btn-row" style={{ marginBottom: 10 }}>
-                    <code
-                      className="code-block"
-                      style={{ flex: 1, padding: '9px 12px' }}
-                    >
-                      {showApiKey
-                        ? apiKeyInfo.api_key
-                        : `${apiKeyInfo.api_key.slice(0, 9)}••••••••••••••••••••••••`}
-                    </code>
-                    <button
-                      type="button"
-                      className="icon-btn"
-                      onClick={() => setShowApiKey((v) => !v)}
-                      title={showApiKey ? 'Masquer' : 'Afficher'}
-                    >
-                      {showApiKey ? <EyeOff size={16} /> : <Eye size={16} />}
-                    </button>
-                    <button
-                      type="button"
-                      className="icon-btn"
-                      onClick={() => copyText(apiKeyInfo.api_key, 'Clé API')}
-                      title="Copier la clé"
-                    >
-                      <Copy size={16} />
-                    </button>
+                    SHA-256 : {bootstrap.apk.sha256}
                   </div>
-
-                  <div className="code-block">
-                    {`curl -X POST ${apiKeyInfo.endpoint} \\
-  -H "Content-Type: application/json" \\
-  -H "X-API-Key: ${showApiKey ? apiKeyInfo.api_key : '<VOTRE_CLE_API>'}" \\
-  -d '{"title":"Alerte serveur","body":"Nouveau déploiement terminé","priority":"normal"}'`}
-                  </div>
-                </>
-              )}
-            </section>
-
-            {/* Ecosystem Sync: Theme + AI Config from oussamma.tn */}
-            <section className="card">
-              <div className="card-header">
-                <div>
-                  <h2 className="card-title">
-                    <Sparkles size={19} style={{ color: 'var(--accent)' }} />
-                    Synchronisation Écosystème `oussamma.tn` (Thème + IA)
-                  </h2>
-                  <p className="card-subtitle">
-                    {ecosystem?.source || 'Synchronise automatiquement le thème et la config IA depuis oussamma.tn.'}
-                  </p>
-                </div>
-                <button
-                  type="button"
-                  className="btn btn-secondary btn-sm"
-                  disabled={syncBusy}
-                  onClick={handleForceSync}
-                >
-                  <RefreshCw size={14} /> {syncBusy ? 'Sync…' : 'Synchroniser'}
-                </button>
-              </div>
-
-              <div className="btn-row" style={{ marginBottom: 14 }}>
-                <span className={`pill ${ecosystem?.connected ? 'success' : 'warning'}`}>
-                  <span className="dot" />
-                  {ecosystem?.connected ? 'Connecté à oussamma.tn' : 'Hors ligne'}
-                </span>
-                <span className="pill accent">
-                  Thème : {ecosystem?.design?.active_theme || bootstrap?.design?.active_theme || 'obsidian-brass'}
-                </span>
-                {(ecosystem?.design?.custom_accent || bootstrap?.design?.custom_accent) && (
-                  <span className="pill muted">
-                    Accent : {ecosystem?.design?.custom_accent || bootstrap?.design?.custom_accent}
-                  </span>
                 )}
-                <span className={`pill ${ecosystem?.ai_enabled ? 'success' : 'muted'}`}>
-                  IA :{' '}
-                  {ecosystem?.ai_enabled
-                    ? `${ecosystem.ai_provider} / ${ecosystem.ai_model}`
-                    : 'Non synchronisée'}
-                </span>
-              </div>
+              </section>
 
-              {ecosystem?.ai_enabled && (
-                <div className="btn-row" style={{ marginBottom: 14 }}>
+              {/* Webhook API Key Card */}
+              <section className="card">
+                <div className="card-header">
+                  <div>
+                    <h2 className="card-title">
+                      <KeyRound size={19} style={{ color: 'var(--accent)' }} />
+                      API d’événements (Webhook pour vos apps)
+                    </h2>
+                    <p className="card-subtitle">
+                      Vos applications envoient automatiquement leurs connexions, changements et
+                      rapports vers cet endpoint.
+                    </p>
+                  </div>
                   <button
                     type="button"
-                    className="btn btn-primary btn-sm"
-                    disabled={syncBusy}
-                    onClick={handleTestAi}
+                    className="btn btn-danger btn-sm"
+                    onClick={handleRotateApiKey}
                   >
-                    <Sparkles size={14} /> Tester l’IA synchronisée
+                    <RefreshCw size={13} /> Régénérer
                   </button>
                 </div>
-              )}
 
-              {aiTestReply && (
-                <div className="code-block" style={{ marginBottom: 14 }}>
-                  {aiTestReply}
-                </div>
-              )}
+                {apiKeyInfo && (
+                  <>
+                    <div className="btn-row" style={{ marginBottom: 10 }}>
+                      <code className="code-block" style={{ flex: 1, padding: '9px 12px' }}>
+                        {showApiKey
+                          ? apiKeyInfo.api_key
+                          : `${apiKeyInfo.api_key.slice(0, 9)}••••••••••••••••••••••••`}
+                      </code>
+                      <button
+                        type="button"
+                        className="icon-btn"
+                        onClick={() => setShowApiKey((v) => !v)}
+                        title={showApiKey ? 'Masquer' : 'Afficher'}
+                      >
+                        {showApiKey ? <EyeOff size={16} /> : <Eye size={16} />}
+                      </button>
+                      <button
+                        type="button"
+                        className="icon-btn"
+                        onClick={() => copyText(apiKeyInfo.api_key, 'Clé API')}
+                        title="Copier la clé"
+                      >
+                        <Copy size={16} />
+                      </button>
+                    </div>
 
-              <form className="form-grid" onSubmit={handleSaveSyncClient}>
-                <div className="card-subtitle" style={{ marginBottom: 2 }}>
-                  Client OIDC <strong>strictement réservé à `super-admin`</strong> pour récupérer la config IA
-                  (utilisé uniquement pour <code>/api/admin/ecosystem-sync</code>) :
-                </div>
-                <div className="form-row-2">
-                  <div className="field">
-                    <label htmlFor="sync-cid">Client ID Sync Super-Admin</label>
-                    <input
-                      id="sync-cid"
-                      className="input"
-                      value={syncClientId}
-                      onChange={(e) => setSyncClientId(e.target.value)}
-                      placeholder="oidc_..."
-                    />
+                    <div className="code-block">
+                      {`curl -X POST ${apiKeyInfo.endpoint} \\
+  -H "Content-Type: application/json" \\
+  -H "X-API-Key: ${showApiKey ? apiKeyInfo.api_key : '<VOTRE_CLE_API>'}" \\
+  -d '{
+    "app_slug": "info",
+    "event_type": "report",
+    "source": "info.oussamma.tn",
+    "title": "Nouveau rapport généré",
+    "body": "Le rapport quotidien est prêt.",
+    "url": "https://info.oussamma.tn",
+    "priority": "normal"
+  }'`}
+                    </div>
+                  </>
+                )}
+              </section>
+
+              {/* Ecosystem Sync: Theme + AI Config from oussamma.tn */}
+              <section className="card">
+                <div className="card-header">
+                  <div>
+                    <h2 className="card-title">
+                      <Sparkles size={19} style={{ color: 'var(--accent)' }} />
+                      Synchronisation Écosystème `oussamma.tn` (Thème + IA)
+                    </h2>
+                    <p className="card-subtitle">
+                      {ecosystem?.source ||
+                        'Synchronise automatiquement le thème et la config IA depuis oussamma.tn.'}
+                    </p>
                   </div>
-                  <div className="field">
-                    <label htmlFor="sync-csec">Client Secret Sync</label>
-                    <input
-                      id="sync-csec"
-                      className="input"
-                      type="password"
-                      value={syncClientSecret}
-                      onChange={(e) => setSyncClientSecret(e.target.value)}
-                      placeholder={
-                        syncSecretConfigured
-                          ? '•••••••• (laissez vide pour conserver)'
-                          : 'sec_...'
-                      }
-                    />
-                  </div>
-                </div>
-                <div>
-                  <button className="btn btn-secondary" type="submit" disabled={syncBusy}>
-                    {syncBusy ? 'Enregistrement…' : 'Enregistrer le Client Sync (IA)'}
+                  <button
+                    type="button"
+                    className="btn btn-secondary btn-sm"
+                    disabled={syncBusy}
+                    onClick={handleForceSync}
+                  >
+                    <RefreshCw size={14} /> {syncBusy ? 'Sync…' : 'Synchroniser'}
                   </button>
                 </div>
-              </form>
-            </section>
 
-            {/* SSO OIDC Config */}
-            <section className="card">
-              <div className="card-header">
-                <div>
-                  <h2 className="card-title">
-                    <Settings size={19} style={{ color: 'var(--accent)' }} />
-                    SSO OIDC `oussamma.tn`
-                  </h2>
-                  <p className="card-subtitle">
-                    URI de redirection :{' '}
-                    <code>
-                      {ssoProviders.find((p) => p.slug === 'oussamma')?.redirect_uri ||
-                        'https://admin.oussamma.tn/callback'}
-                    </code>
-                    {' · '}Endpoints : <code>/oauth/authorize</code>, <code>/oauth/token</code>
-                  </p>
+                <div className="btn-row" style={{ marginBottom: 14 }}>
+                  <span className={`pill ${ecosystem?.connected ? 'success' : 'warning'}`}>
+                    <span className="dot" />
+                    {ecosystem?.connected ? 'Connecté à oussamma.tn' : 'Hors ligne'}
+                  </span>
+                  <span className="pill accent">
+                    Thème :{' '}
+                    {ecosystem?.design?.active_theme ||
+                      bootstrap?.design?.active_theme ||
+                      'obsidian-brass'}
+                  </span>
+                  {(ecosystem?.design?.custom_accent || bootstrap?.design?.custom_accent) && (
+                    <span className="pill muted">
+                      Accent : {ecosystem?.design?.custom_accent || bootstrap?.design?.custom_accent}
+                    </span>
+                  )}
+                  <span className={`pill ${ecosystem?.ai_enabled ? 'success' : 'muted'}`}>
+                    IA :{' '}
+                    {ecosystem?.ai_enabled
+                      ? `${ecosystem.ai_provider} / ${ecosystem.ai_model}`
+                      : 'Non synchronisée'}
+                  </span>
                 </div>
-              </div>
 
-              <form className="form-grid" onSubmit={handleSaveSso}>
-                <div className="form-row-2">
-                  <div className="field">
-                    <label htmlFor="sso-cid">Client ID OIDC</label>
-                    <input
-                      id="sso-cid"
-                      className="input"
-                      value={ssoClientId}
-                      onChange={(e) => setSsoClientId(e.target.value)}
-                      placeholder="oidc_..."
-                    />
+                {ecosystem?.ai_enabled && (
+                  <div className="btn-row" style={{ marginBottom: 14 }}>
+                    <button
+                      type="button"
+                      className="btn btn-primary btn-sm"
+                      disabled={syncBusy}
+                      onClick={handleTestAi}
+                    >
+                      <Sparkles size={14} /> Tester l’IA synchronisée
+                    </button>
                   </div>
-                  <div className="field">
-                    <label htmlFor="sso-csec">Client Secret OIDC</label>
-                    <input
-                      id="sso-csec"
-                      className="input"
-                      type="password"
-                      value={ssoClientSecret}
-                      onChange={(e) => setSsoClientSecret(e.target.value)}
-                      placeholder="Laissez vide pour conserver l’existant"
-                    />
+                )}
+
+                {aiTestReply && (
+                  <div className="code-block" style={{ marginBottom: 14 }}>
+                    {aiTestReply}
+                  </div>
+                )}
+
+                <form className="form-grid" onSubmit={handleSaveSyncClient}>
+                  <div className="card-subtitle" style={{ marginBottom: 2 }}>
+                    Client OIDC <strong>strictement réservé à `super-admin`</strong> pour récupérer
+                    la config IA (<code>/api/admin/ecosystem-sync</code>) :
+                  </div>
+                  <div className="form-row-2">
+                    <div className="field">
+                      <label htmlFor="sync-cid">Client ID Sync Super-Admin</label>
+                      <input
+                        id="sync-cid"
+                        className="input"
+                        value={syncClientId}
+                        onChange={(e) => setSyncClientId(e.target.value)}
+                        placeholder="oidc_..."
+                      />
+                    </div>
+                    <div className="field">
+                      <label htmlFor="sync-csec">Client Secret Sync</label>
+                      <input
+                        id="sync-csec"
+                        className="input"
+                        type="password"
+                        value={syncClientSecret}
+                        onChange={(e) => setSyncClientSecret(e.target.value)}
+                        placeholder={
+                          syncSecretConfigured
+                            ? '•••••••• (laissez vide pour conserver)'
+                            : 'sec_...'
+                        }
+                      />
+                    </div>
+                  </div>
+                  <div>
+                    <button className="btn btn-secondary" type="submit" disabled={syncBusy}>
+                      {syncBusy ? 'Enregistrement…' : 'Enregistrer le Client Sync (IA)'}
+                    </button>
+                  </div>
+                </form>
+              </section>
+
+              {/* SSO OIDC Config */}
+              <section className="card">
+                <div className="card-header">
+                  <div>
+                    <h2 className="card-title">
+                      <Settings size={19} style={{ color: 'var(--accent)' }} />
+                      SSO OIDC `oussamma.tn`
+                    </h2>
+                    <p className="card-subtitle">
+                      URI de redirection :{' '}
+                      <code>
+                        {ssoProviders.find((p) => p.slug === 'oussamma')?.redirect_uri ||
+                          'https://admin.oussamma.tn/callback'}
+                      </code>
+                      {' · '}Endpoints : <code>/oauth/authorize</code>, <code>/oauth/token</code>
+                    </p>
                   </div>
                 </div>
-                <div>
-                  <button className="btn btn-secondary" type="submit" disabled={savingSso}>
-                    {savingSso ? 'Enregistrement…' : 'Enregistrer le SSO OIDC'}
-                  </button>
-                </div>
-              </form>
-            </section>
-          </>
-        )}
-      </main>
 
-      {/* Mobile Bottom Navigation */}
-      <nav className="bottom-nav">
-        <button
-          className={`bottom-nav-btn ${tab === 'control' ? 'active' : ''}`}
-          onClick={() => setTab('control')}
-        >
-          <Send size={20} />
-          <span>Envoyer</span>
-        </button>
-        <button
-          className={`bottom-nav-btn ${tab === 'inbox' ? 'active' : ''}`}
-          onClick={() => setTab('inbox')}
-        >
-          <Bell size={20} />
-          <span>Historique</span>
-          {(stats?.unread || 0) > 0 && <span className="badge-count">{stats?.unread}</span>}
-        </button>
-        <button
-          className={`bottom-nav-btn ${tab === 'app' ? 'active' : ''}`}
-          onClick={() => setTab('app')}
-        >
-          <Smartphone size={20} />
-          <span>Android &amp; API</span>
-        </button>
-      </nav>
+                <form className="form-grid" onSubmit={handleSaveSso}>
+                  <div className="form-row-2">
+                    <div className="field">
+                      <label htmlFor="sso-cid">Client ID OIDC</label>
+                      <input
+                        id="sso-cid"
+                        className="input"
+                        value={ssoClientId}
+                        onChange={(e) => setSsoClientId(e.target.value)}
+                        placeholder="oidc_..."
+                      />
+                    </div>
+                    <div className="field">
+                      <label htmlFor="sso-csec">Client Secret OIDC</label>
+                      <input
+                        id="sso-csec"
+                        className="input"
+                        type="password"
+                        value={ssoClientSecret}
+                        onChange={(e) => setSsoClientSecret(e.target.value)}
+                        placeholder="Laissez vide pour conserver l’existant"
+                      />
+                    </div>
+                  </div>
+                  <div>
+                    <button className="btn btn-secondary" type="submit" disabled={savingSso}>
+                      {savingSso ? 'Enregistrement…' : 'Enregistrer le SSO OIDC'}
+                    </button>
+                  </div>
+                </form>
+              </section>
+            </>
+          )}
+        </main>
+      </div>
     </div>
   );
 }

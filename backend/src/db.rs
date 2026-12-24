@@ -117,6 +117,9 @@ pub fn init_db(db_path: &str, oussamma_base_url: &str) -> Result<Connection, Str
             body TEXT NOT NULL,
             priority TEXT NOT NULL DEFAULT 'normal',
             source TEXT NOT NULL DEFAULT 'Tour de Contrôle',
+            app_slug TEXT NOT NULL DEFAULT 'system',
+            event_type TEXT NOT NULL DEFAULT 'system',
+            url TEXT NOT NULL DEFAULT '',
             created_at TEXT NOT NULL,
             delivered_at TEXT,
             read_at TEXT
@@ -135,6 +138,15 @@ pub fn init_db(db_path: &str, oussamma_base_url: &str) -> Result<Connection, Str
         ",
     )
     .map_err(|e| format!("schema init failed: {e}"))?;
+
+    // Safe V2 migrations for existing production SQLite DBs
+    for stmt in [
+        "ALTER TABLE push_notifications ADD COLUMN app_slug TEXT NOT NULL DEFAULT 'system'",
+        "ALTER TABLE push_notifications ADD COLUMN event_type TEXT NOT NULL DEFAULT 'system'",
+        "ALTER TABLE push_notifications ADD COLUMN url TEXT NOT NULL DEFAULT ''",
+    ] {
+        let _ = conn.execute(stmt, []);
+    }
 
     let now = Utc::now().to_rfc3339();
     let base = oussamma_base_url.trim_end_matches('/');
@@ -326,9 +338,12 @@ pub fn map_notification_row(r: &rusqlite::Row) -> rusqlite::Result<PushNotificat
         body: r.get(2)?,
         priority: r.get(3)?,
         source: r.get(4)?,
-        created_at: r.get(5)?,
-        delivered_at: r.get(6)?,
-        read_at: r.get(7)?,
+        app_slug: r.get::<_, String>(5).unwrap_or_else(|_| "system".to_string()),
+        event_type: r.get::<_, String>(6).unwrap_or_else(|_| "system".to_string()),
+        url: r.get::<_, String>(7).unwrap_or_default(),
+        created_at: r.get(8)?,
+        delivered_at: r.get(9)?,
+        read_at: r.get(10)?,
     })
 }
 

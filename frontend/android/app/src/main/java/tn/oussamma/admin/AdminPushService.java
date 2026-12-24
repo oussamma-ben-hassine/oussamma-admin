@@ -382,8 +382,11 @@ public class AdminPushService extends Service {
         String body = item.optString("body", "");
         String priority = item.optString("priority", "normal");
         String source = item.optString("source", "Tour de Contrôle");
+        String eventType = item.optString("event_type", "system");
+        String label = formatEventLabel(eventType);
+        String subText = label.isEmpty() ? source : (label + " · " + source);
 
-        showPushNotification(this, (int) id, title, body, priority, source);
+        showPushNotification(this, (int) id, title, body, priority, subText);
 
         seen.add(idKey);
         if (seen.size() > 300) {
@@ -426,6 +429,17 @@ public class AdminPushService extends Service {
                 if (conn != null) conn.disconnect();
             }
         });
+    }
+
+    public static String formatEventLabel(String eventType) {
+        if (eventType == null) return "";
+        switch (eventType.toLowerCase()) {
+            case "login": return "Connexion";
+            case "change": return "Changement";
+            case "report": return "Rapport";
+            case "alert": return "Alerte";
+            default: return "";
+        }
     }
 
     public static void showPushNotification(

@@ -75,6 +75,78 @@ fn read_apk_metadata(apk_dir: &PathBuf) -> serde_json::Value {
     })
 }
 
+fn ecosystem_apps() -> Vec<models::EcosystemApp> {
+    vec![
+        models::EcosystemApp {
+            slug: "oussamma".to_string(),
+            name: "oussamma.tn".to_string(),
+            url: "https://oussamma.tn".to_string(),
+            category: "Core".to_string(),
+            description: "Portail principal & Serveur SSO".to_string(),
+        },
+        models::EcosystemApp {
+            slug: "info".to_string(),
+            name: "info.oussamma.tn".to_string(),
+            url: "https://info.oussamma.tn".to_string(),
+            category: "Intel".to_string(),
+            description: "Intel Hub, veille & rapports".to_string(),
+        },
+        models::EcosystemApp {
+            slug: "drive".to_string(),
+            name: "drive.oussamma.tn".to_string(),
+            url: "https://drive.oussamma.tn".to_string(),
+            category: "Stockage".to_string(),
+            description: "Drive & transferts de fichiers".to_string(),
+        },
+        models::EcosystemApp {
+            slug: "meds".to_string(),
+            name: "meds.oussamma.tn".to_string(),
+            url: "https://meds.oussamma.tn".to_string(),
+            category: "Santé".to_string(),
+            description: "Oussamma Meds & rappels famille".to_string(),
+        },
+        models::EcosystemApp {
+            slug: "lab".to_string(),
+            name: "lab.oussamma.tn".to_string(),
+            url: "https://lab.oussamma.tn".to_string(),
+            category: "Dev".to_string(),
+            description: "Drupal Lab & sandboxes Coolify".to_string(),
+        },
+        models::EcosystemApp {
+            slug: "mail".to_string(),
+            name: "mail.oussamma.tn".to_string(),
+            url: "https://mail.oussamma.tn".to_string(),
+            category: "Comm".to_string(),
+            description: "Webmail & messagerie SMTP".to_string(),
+        },
+        models::EcosystemApp {
+            slug: "office".to_string(),
+            name: "office.oussamma.tn".to_string(),
+            url: "https://office.oussamma.tn".to_string(),
+            category: "Outils".to_string(),
+            description: "Suite bureautique".to_string(),
+        },
+        models::EcosystemApp {
+            slug: "hub".to_string(),
+            name: "hub.oussamma.tn".to_string(),
+            url: "https://hub.oussamma.tn".to_string(),
+            category: "Portail".to_string(),
+            description: "Hub des services".to_string(),
+        },
+        models::EcosystemApp {
+            slug: "coolify".to_string(),
+            name: "coolify.oussamma.tn".to_string(),
+            url: "https://coolify.oussamma.tn".to_string(),
+            category: "Infra".to_string(),
+            description: "Déploiements & conteneurs".to_string(),
+        },
+    ]
+}
+
+async fn apps_handler() -> Json<serde_json::Value> {
+    Json(json!({ "apps": ecosystem_apps() }))
+}
+
 async fn bootstrap_handler(State(state): State<AppState>) -> Json<serde_json::Value> {
     let eco = sync::resolve_ecosystem_config(&state, false).await;
     Json(json!({
@@ -90,6 +162,7 @@ async fn bootstrap_handler(State(state): State<AppState>) -> Json<serde_json::Va
         "ai_provider": if eco.ai_config.enabled { eco.ai_config.provider } else { String::new() },
         "ai_model": if eco.ai_config.enabled { eco.ai_config.model } else { String::new() },
         "sso_providers": list_public_sso_providers(&state),
+        "apps": ecosystem_apps(),
         "apk": read_apk_metadata(&state.apk_dir),
     }))
 }
@@ -202,6 +275,7 @@ async fn main() {
     let api = Router::new()
         .route("/health", get(health_handler))
         .route("/bootstrap", get(bootstrap_handler))
+        .route("/apps", get(apps_handler))
         // Auth (strictly Super-Admin)
         .route("/auth/sso/{slug}/start", get(auth::sso_start_handler))
         .route("/auth/sso/{slug}/callback", get(auth::sso_callback_handler))
