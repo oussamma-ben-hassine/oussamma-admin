@@ -1,3 +1,4 @@
+mod notify;
 mod auth;
 mod chat;
 mod crypto;

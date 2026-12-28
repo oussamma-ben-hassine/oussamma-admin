@@ -345,13 +345,15 @@ fn extract_roles(val: &serde_json::Value) -> Vec<String> {
 
 pub async fn sso_callback_oussamma_handler(
     state: State<AppState>,
+    headers: axum::http::HeaderMap,
     q: Query<SsoCallbackQuery>,
 ) -> Response {
-    sso_callback_handler(state, Path("oussamma".to_string()), q).await
+    sso_callback_handler(state, headers, Path("oussamma".to_string()), q).await
 }
 
 pub async fn sso_callback_handler(
     State(state): State<AppState>,
+    headers: axum::http::HeaderMap,
     Path(slug): Path<String>,
     Query(q): Query<SsoCallbackQuery>,
 ) -> Response {
@@ -504,6 +506,8 @@ pub async fn sso_callback_handler(
     let Ok(jwt) = create_session_jwt(user.id, &user.email, &state.jwt_secret) else {
         return Redirect::to("/?sso_error=jwt_sign_failed").into_response();
     };
+    let ip = crate::notify::extract_ip(&headers);
+    crate::notify::notify_superadmin_event("admin.oussamma.tn", &user.email, &ip, "auth.sso_login", &format!("Plateforme: {platform}"));
 
     if platform == "android" {
         let deep_link = format!(
