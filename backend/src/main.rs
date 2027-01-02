@@ -144,6 +144,13 @@ fn ecosystem_apps() -> Vec<models::EcosystemApp> {
             category: "Infra".to_string(),
             description: "Déploiements & conteneurs".to_string(),
         },
+        models::EcosystemApp {
+            slug: "hunt".to_string(),
+            name: "hunt.oussamma.tn".to_string(),
+            url: "https://hunt.oussamma.tn".to_string(),
+            category: "Jeux".to_string(),
+            description: "WildMarket 3D — Chasse, cueillette & classement".to_string(),
+        },
     ]
 }
 

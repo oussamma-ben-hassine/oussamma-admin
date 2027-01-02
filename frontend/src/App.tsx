@@ -96,6 +96,7 @@ const DEFAULT_APPS: EcosystemApp[] = [
   { slug: 'office', name: 'office.oussamma.tn', url: 'https://office.oussamma.tn', category: 'Outils', description: 'Suite bureautique' },
   { slug: 'hub', name: 'hub.oussamma.tn', url: 'https://hub.oussamma.tn', category: 'Portail', description: 'Hub des services' },
   { slug: 'coolify', name: 'coolify.oussamma.tn', url: 'https://coolify.oussamma.tn', category: 'Infra', description: 'Déploiements & conteneurs' },
+  { slug: 'hunt', name: 'hunt.oussamma.tn', url: 'https://hunt.oussamma.tn', category: 'Jeux', description: 'WildMarket 3D — Chasse, cueillette & classement' },
 ];
 
 function applyEcosystemTheme(design?: DesignConfig | null) {
